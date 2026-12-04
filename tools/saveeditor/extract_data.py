@@ -21,6 +21,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import effect_text  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
@@ -95,6 +98,121 @@ def parse_charmap():
         elif k == "<MN>":
             cm[int(m.group(2), 16)] = "MN"
     return cm
+
+
+# --------------------------------------------------------------------------
+# in-game description texts (data/abilities|moves/descriptions.asm)
+# --------------------------------------------------------------------------
+# The ROM stores these ngram-compressed, so they are read from the source instead; the
+# `if DEF(FAITHFUL)` blocks are resolved for the default (non-faithful) build, which is the ROM
+# the rest of the data comes from.  Several labels may share one text body.
+KEEP_HYPHEN = ("self-", "same-", "multi-", "status-", "first-", "Water-")
+
+
+def _join_lines(lines):
+    out = ""
+    for ln in lines:
+        if not out:
+            out = ln
+        elif out.endswith("-"):
+            out = out + ln if out.lower().endswith(KEEP_HYPHEN) else out[:-1] + ln
+        else:
+            out = out + " " + ln
+    return out.replace("#", "Pok\u00e9")      # `#` is the charmap shorthand for "Poké"
+
+
+def parse_descriptions(path, faithful=False):
+    """label -> description text for a descriptions.asm style file."""
+    stack = []          # (cond, else_seen)
+    labels, body, out = [], None, {}
+    for raw in open(path, encoding="utf8"):
+        ln = raw.split(";")[0].strip() if '"' not in raw else raw.strip()
+        m = re.match(r"if\s+(!?)DEF\(FAITHFUL\)", ln)
+        if m:
+            stack.append(faithful != bool(m.group(1)))
+            continue
+        if ln == "else":
+            stack[-1] = not stack[-1]
+            continue
+        if ln == "endc":
+            stack.pop()
+            continue
+        if not all(stack):
+            continue
+        m = re.match(r"(\w+)::?$", ln)
+        if m:
+            if body is not None:          # a new label after an unfinished body cannot happen
+                body = None
+            labels.append(m.group(1))
+            continue
+        m = re.match(r'(text|next|line|cont|para|page)\s+"(.*)"\s*(;.*)?$', ln)
+        if m:
+            if body is None:
+                body = []
+            body.append(m.group(2))
+            continue
+        if ln in ("done", "prompt"):
+            for l in labels:
+                out[l] = _join_lines(body or [])
+            labels, body = [], None
+    return out
+
+
+def table_labels(path, table):
+    """Ordered `dw Label` entries of the named table (until the next label that is not a dw table)."""
+    labs, on = [], False
+    for raw in open(path, encoding="utf8"):
+        ln = raw.strip()
+        if re.match(r"%s::?$" % table, ln):
+            on = True
+            continue
+        if on:
+            m = re.match(r"dw\s+(\w+)", ln)
+            if m:
+                labs.append(m.group(1))
+            elif re.match(r"\w+::?$", ln):
+                break
+    return labs
+
+
+def _active_lines(path, faithful=False):
+    """Source lines of the default (non-FAITHFUL) build: comments dropped, `if DEF(FAITHFUL)` resolved."""
+    stack = []
+    for raw in open(path, encoding="utf8"):
+        ln = raw.split(";")[0].strip()
+        m = re.match(r"if\s+(!?)DEF\(FAITHFUL\)", ln)
+        if m:
+            stack.append(faithful != bool(m.group(1)))
+        elif ln == "else":
+            stack[-1] = not stack[-1]
+        elif ln == "endc":
+            stack.pop()
+        elif ln and all(stack):
+            yield ln
+
+
+def parse_move_rows(path):
+    """data/moves/moves.asm -> [(MOVE_CONST, EFFECT_CONST)] in move id order."""
+    rows = []
+    for ln in _active_lines(path):
+        m = re.match(r"move\s+(\w+),\s+(EFFECT_\w+),", ln)
+        if m:
+            rows.append((m.group(1), m.group(2)))
+    return rows
+
+
+def parse_db_list(path, label):
+    """Operand lists of the `db` lines under `label:` up to the `db -1` terminator."""
+    out, on = [], False
+    for ln in _active_lines(path):
+        if re.match(r"%s::?$" % label, ln):
+            on = True
+        elif on and ln.startswith("db "):
+            ops = [x.strip() for x in ln[3:].split(",")]
+            if ops == ["-1"]:
+                break
+            out.append(ops)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -280,6 +398,65 @@ def main():
         })
     assert move_names[C("THUNDERBOLT") - 1] == "Thunderbolt"
 
+    # ---- move descriptions, effects, flags ----------------------------------------------------
+    mdir = os.path.join(ROOT, "data/moves")
+    move_rows = parse_move_rows(os.path.join(mdir, "moves.asm"))
+    assert len(move_rows) == NUM_MOVES_TOTAL, (len(move_rows), NUM_MOVES_TOTAL)
+    effect_names = {v: k for k, v in consts.items() if k.startswith("EFFECT_")}
+    mdesc_path = os.path.join(ROOT, "data/moves/descriptions.asm")
+    mdesc = parse_descriptions(mdesc_path)
+    mlabels = table_labels(mdesc_path, "MoveDescriptions")
+    assert len(mlabels) > NUM_MOVES_TOTAL, len(mlabels)
+
+    def move_set(fname, label):
+        return {C(ops[0]) for ops in parse_db_list(os.path.join(mdir, fname), label)}
+
+    prio = {C(ops[0]): int(ops[1]) for ops in parse_db_list(os.path.join(mdir, "priorities.asm"), "MovePriorities")
+            if ops[0] != "NO_MOVE"}
+    flag_sets = [
+        ("Critical hit tinggi", move_set("critical_hit_moves.asm", "CriticalHitMoves")),
+    ]
+    tag_sets = [
+        ("Pukulan", move_set("punching_moves.asm", "PunchingMoves")),
+        ("Tebasan", move_set("slicing_moves.asm", "SlicingMoves")),
+        ("Suara", move_set("sound_moves.asm", "SoundMoves")),
+        ("Angin", move_set("wind_moves.asm", "WindMoves")),
+        ("Bola/peluru", move_set("bullet_moves.asm", "BulletMoves")),
+        ("Bubuk", move_set("powder_moves.asm", "PowderMoves")),
+        ("Pulse", move_set("launcher_moves.asm", "LauncherMoves")),
+        ("Menembus Substitute", move_set("substitute_bypass_moves.asm", "SubstituteBypassMoves")),
+    ]
+    abnormal_contact = move_set("abnormal_contact_moves.asm", "AbnormalContactMoves")
+    missing_effects = set()
+    for mv in moves_out[1:]:
+        mid = mv["id"]
+        mconst, econst = move_rows[mid - 1]
+        assert C(mconst) == mid, (mconst, mid)
+        assert effect_names[rom[mo + (mid - 1) * 8 + 1]] == econst, (mconst, econst)   # ROM agrees with the source
+        chance = rom[mo + (mid - 1) * 8 + 6]
+        mv["desc"] = mdesc[mlabels[mid - 1]]
+        if econst not in effect_text.EFFECT_TEXT and mconst not in effect_text.MOVE_TEXT:
+            missing_effects.add(econst)
+        eff = effect_text.render(econst, mconst, chance, mv["power"])
+        if eff:
+            mv["eff"] = eff
+        flags = []
+        if mid in prio and prio[mid]:
+            flags.append("Prioritas %+d" % prio[mid])
+        for label, st in flag_sets:
+            if mid in st:
+                flags.append(label)
+        if mv["cat"] != 2 and ((mv["cat"] == 0) != (mid in abnormal_contact)):
+            flags.append("Kontak")
+        for label, st in tag_sets:
+            if mid in st:
+                flags.append(label)
+        if flags:
+            mv["flags"] = flags
+
+    if missing_effects:
+        print("WARNING: no Indonesian text in effect_text.py for: " + ", ".join(sorted(missing_effects)), file=sys.stderr)
+
     # ---- TM/HM/tutors -----------------------------------------------------
     tmhm_moves = list(rom[off("TMHMMoves"): off("TMHMMoves") + NUM_TMHM])
     nTM, nHM = C("NUM_TMS"), C("NUM_HMS")
@@ -312,6 +489,15 @@ def main():
 
     # ---- abilities / natures ---------------------------------------------
     abilities = read_ptr_names("AbilityNames", C("NUM_ABILITIES"))
+    adesc_path = os.path.join(ROOT, "data/abilities/descriptions.asm")
+    adesc = parse_descriptions(adesc_path)
+    alabels = table_labels(adesc_path, "AbilityDescriptions")
+    assert len(alabels) == len(abilities), (len(alabels), len(abilities))
+    ability_desc = [adesc[l] for l in alabels]
+    squash = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())
+    for n, l in zip(abilities, alabels):          # the table must line up with the ability ids
+        if n != "---" and squash(l[:-len("Description")]) != squash(n):
+            print("note: ability %r uses description label %s" % (n, l))
     nat_src = open(os.path.join(ROOT, "data/natures.asm"), encoding="utf8").read()
     natures = re.findall(r'^\.\w+:\s+db "(.+?)@"', nat_src, re.M)[:C("NUM_NATURES")]
     assert len(natures) == C("NUM_NATURES"), natures
@@ -451,6 +637,7 @@ def main():
         "pocketIds": {"items": C("ITEM"), "medicine": C("MEDICINE"), "balls": C("BALL"),
                       "tmhm": C("TM_HM"), "berries": C("BERRIES"), "key": C("KEY_ITEM")},
         "abilities": abilities,
+        "abilityDesc": ability_desc,
         "natures": natures,
         "base": base_out,
         "learn": learn_out,

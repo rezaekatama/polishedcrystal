@@ -40,6 +40,17 @@ function id(name, list) { return list.filter(function (x) { return x.name === na
   check('PID follows gender', (await page.textContent('#pid-hex')) === 'A3 81');
   await page.selectOption('#f-ability', '3');
   check('PID follows ability slot', (await page.textContent('#pid-hex')) === 'E3 81');
+  // the ability's description is shown under the control and follows the selected slot
+  async function abilityDescOk(label) {
+    var optText = (await page.locator('#f-ability option:checked').textContent()).replace(/^[^:]+:\s*/, '');
+    var aid = D.abilities.indexOf(optText);
+    var box = await page.textContent('#f-ability-desc');
+    check('ability description follows ' + label, aid > 0 && D.abilityDesc[aid].length > 8 && box.indexOf(optText) >= 0 && box.indexOf(D.abilityDesc[aid]) >= 0, optText + ' | ' + box);
+  }
+  await abilityDescOk('the hidden ability');
+  await page.selectOption('#f-ability', '1');
+  await abilityDescOk('slot 1');
+  await page.selectOption('#f-ability', '3');
   await page.fill('#f-pid', 'C502');                               // manual PID: shiny, ability 2, nature 5, male, form 2? (form checked below)
   await page.click('button:has-text("Terapkan PID manual")');
   var pid = await page.textContent('#pid-hex');
@@ -61,6 +72,16 @@ function id(name, list) { return list.filter(function (x) { return x.name === na
   await page.waitForSelector('#picker');
   var tabs = await page.locator('#picker .fchip').allTextContents();
   check('picker has the move source tabs', ['Bisa dipelajari', 'Level-up', 'TM/HM', 'Tutor', 'Egg', 'Pre-evo', 'Semua move'].every(function (t) { return tabs.some(function (x) { return x.indexOf(t) === 0; }); }), tabs.join('|'));
+  var d0 = await page.locator('#picker .mrow .d').first().textContent();
+  check('picker rows show the move description', d0.length > 8, d0);
+  await page.click('#picker .fchip:has-text("Semua move")');
+  var effRows = await page.locator('#picker .mrow .e').count();
+  check('picker rows show the effect when a move has one', effRows > 20, String(effRows));
+  await page.fill('#picker-q', 'membakar');                         // search also looks at the effect text
+  var burnRows = await page.locator('#picker .mrow b').allTextContents();      // moves already in other slots are listed (disabled) too
+  var burners = D.moves.filter(function (x) { return /membakar/i.test((x.name + ' ' + x.desc + ' ' + (x.eff || '') + ' ' + (x.flags || []).join(' '))); }).map(function (x) { return x.name; });
+  check('search matches effect text', burnRows.indexOf('Flamethrower') >= 0 && burnRows.length === burners.length && burnRows.length > 5 && burnRows.length < D.moves.length / 2, burnRows.length + ' rows vs ' + burners.length);
+  await page.fill('#picker-q', '');
   await page.click('#picker .fchip:has-text("Pre-evo")');
   var firstPre = await page.locator('#picker .mrow:not([disabled]) b').first().textContent();
   await page.click('#picker .fchip:has-text("Tutor")');
@@ -73,6 +94,10 @@ function id(name, list) { return list.filter(function (x) { return x.name === na
   await page.click('#picker .mrow:not([disabled]) >> nth=0');
   var picked = (await page.textContent('#f-move-3')).trim();
   check('move picked from the tutor tab is in slot 4', picked && picked !== '+ Pilih move', picked);
+  var pickedMv = D.moves.filter(function (x) { return x.name === picked; })[0];
+  var detail = await page.locator('.moveslot').nth(3).locator('.mdetail').textContent();
+  check('the chosen move shows its full description, effect and flags', pickedMv && detail.indexOf(pickedMv.desc) >= 0 &&
+    detail.indexOf(pickedMv.eff || 'Tidak ada efek tambahan.') >= 0 && (pickedMv.flags || []).every(function (f) { return detail.indexOf(f) >= 0; }), detail);
 
   // ---- pokerus on the first mon: infected strain 3
   await page.selectOption('#f-pk-state', 'infected');

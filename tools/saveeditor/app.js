@@ -488,6 +488,16 @@
     var genderNote = kind === 'genderless' ? 'Spesies ini tidak punya gender.' : kind === 'male' ? 'Selalu jantan.' : kind === 'female' ? 'Selalu betina.' : 'Rasio betina ' + Math.round(ratio * 12.5) + '%.';
     var abil = base.abilities.map(function (a, i) { return [i === 0 ? 1 : i === 1 ? 2 : 3, (i === 2 ? 'Hidden: ' : 'Slot ' + (i + 1) + ': ') + (D.abilities[a] || '?')]; });
     var abilSel = selectInput('f-ability', abil, m.ability === 1 ? 1 : m.ability === 2 ? 2 : 3, function (v) { m.ability = +v; touch(); refs.refreshPID(); });
+    // what the selected ability does (the game's own description, data/abilities/descriptions.asm)
+    var abilDesc = h('div', { class: 'abildesc', id: 'f-ability-desc', role: 'note' });
+    abilSel.setAttribute('aria-describedby', 'f-ability-desc');
+    function syncAbility() {
+      var aid = base.abilities[m.ability === 1 ? 0 : m.ability === 2 ? 1 : 2];
+      abilDesc.textContent = '';
+      abilDesc.appendChild(h('span', { class: 'lbl', text: 'Fungsi ability' }));
+      abilDesc.appendChild(h('b', { text: D.abilities[aid] || '?' }));
+      abilDesc.appendChild(h('span', { text: ' \u2014 ' + ((D.abilityDesc || [])[aid] || 'Tidak ada deskripsi.') }));
+    }
     var shinyBox = h('input', { type: 'checkbox', id: 'f-shiny', checked: !!m.shiny });
     shinyBox.addEventListener('change', function () { m.shiny = shinyBox.checked ? 1 : 0; touch(); refs.refreshPID(); relist(); });
     var pidText = h('div', { class: 'pid', id: 'pid-hex', 'aria-label': 'PID' });
@@ -508,6 +518,7 @@
       var p = E.pidHex(m);
       pidText.textContent = p.slice(0, 2) + ' ' + p.slice(2);
       if (document.activeElement !== pidIn) pidIn.value = p;
+      syncAbility();
       bits.textContent = '';
       bits.appendChild(h('span', { class: 'chip' + (m.shiny ? ' warn' : ''), text: m.shiny ? 'Shiny' : 'Biasa' }));
       bits.appendChild(h('span', { class: 'chip', text: 'Ability ' + (m.ability === 1 ? '1' : m.ability === 2 ? '2' : 'Hidden') }));
@@ -521,6 +532,7 @@
       field('f-nature', 'Nature', natureSel),
       field('f-ability', 'Ability', abilSel),
       h('div', { class: 'field' }, h('span', { class: 'lbl', text: 'Shiny' }), h('label', { class: 'check' }, shinyBox, h('span', { text: '✦ Shiny' })))));
+    sPers.appendChild(abilDesc);
     sPers.appendChild(h('div', { class: 'field', style: 'margin-top:12px' }, h('span', { class: 'lbl', text: 'Gender' }),
       h('div', { class: 'row' }, seg([gM, gF, gN]), h('span', { class: 'small muted', text: genderNote }))));
     sPers.appendChild(h('div', { class: 'pidbox', style: 'margin-top:12px' },
@@ -656,6 +668,19 @@
     if (list.length > limit) out.push(h('span', { class: 'src', text: '+' + (list.length - limit) }));
     return out;
   }
+  /** flag chips (priority, high crit, contact, punch/sound/...) of a move, from data/moves/*.asm */
+  function flagChips(mv) {
+    return (mv.flags || []).map(function (f) { return h('span', { class: 'src flag' + (/^Prioritas/.test(f) ? ' pri' : ''), text: f }); });
+  }
+  /** full description of a chosen move: the game's own text, what the effect really does, and its flags */
+  function moveDetail(mv) {
+    var box = h('div', { class: 'mdetail', 'aria-label': 'Detail ' + mv.name });
+    box.appendChild(h('div', { class: 'd' }, h('span', { class: 'lbl', text: 'Deskripsi' }), h('span', { text: mv.desc || 'Tidak ada deskripsi.' })));
+    box.appendChild(h('div', { class: 'e' + (mv.eff ? '' : ' none') }, h('span', { class: 'lbl', text: 'Efek' }), h('span', { text: mv.eff || 'Tidak ada efek tambahan.' })));
+    var fl = flagChips(mv);
+    if (fl.length) box.appendChild(h('div', { class: 'fl' }, fl));
+    return box;
+  }
   function buildMoves(m, base, touch, relist) {
     var sec = h('section', { class: 'sect' });
     var legal = E.learnable(m.species, m.form);
@@ -686,7 +711,7 @@
         var dup = m.moves.filter(function (x, k) { return x === id && k !== i; }).length;
         if (dup) sub.appendChild(h('span', { class: 'badline', text: 'Duplikat di slot lain.' }));
       }
-      sec.appendChild(h('div', { class: 'moveslot' }, h('span', { class: 'n', text: String(i + 1) }), h('div', { class: 'mname' }, btn, meta), h('div', { class: 'ctl' }, ups, clear), sub));
+      sec.appendChild(h('div', { class: 'moveslot' }, h('span', { class: 'n', text: String(i + 1) }), h('div', { class: 'mname' }, btn, meta), h('div', { class: 'ctl' }, ups, clear), sub, mv ? moveDetail(mv) : null));
     })(i);
     var nmoves = m.moves.filter(Boolean).length;
     if (!nmoves) sec.appendChild(h('p', { class: 'warnline', style: 'margin:6px 0 0', text: 'Pokémon tanpa move tidak bisa bertarung dengan benar. Pilih minimal satu.' }));
@@ -725,12 +750,15 @@
     }
     var chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Sumber move' });
     var list = h('div', { class: 'list', id: 'picker-list' });
-    var search = h('input', { type: 'text', id: 'picker-q', placeholder: 'Cari nama move atau tipe…', autocomplete: 'off', 'aria-label': 'Cari move' });
+    var search = h('input', { type: 'text', id: 'picker-q', placeholder: 'Cari nama, tipe, atau efek move…', autocomplete: 'off', 'aria-label': 'Cari move (nama, tipe, atau efek)' });
     function ids() {
       var def = tabs.filter(function (t) { return t[0] === tab; })[0];
       var out = def[2]();
       var q = query.trim().toLowerCase();
-      if (q) out = out.filter(function (id) { var mv = E.moveById[id]; return mv.name.toLowerCase().indexOf(q) >= 0 || D.types[mv.type].toLowerCase().indexOf(q) >= 0 || CAT_SHORT[mv.cat].toLowerCase().indexOf(q) >= 0; });
+      if (q) out = out.filter(function (id) {
+        var mv = E.moveById[id];
+        return (mv.name + ' ' + D.types[mv.type] + ' ' + CAT_SHORT[mv.cat] + ' ' + (mv.desc || '') + ' ' + (mv.eff || '') + ' ' + (mv.flags || []).join(' ')).toLowerCase().indexOf(q) >= 0;
+      });
       out = out.slice();
       var byName = function (a, b) { return E.moveById[a].name.localeCompare(E.moveById[b].name); };
       if (tab === 'lvl') out.sort(function (a, b) { return minLevel(a, ['lvl']) - minLevel(b, ['lvl']) || byName(a, b); });
@@ -759,9 +787,14 @@
         var srcs = h('div', { class: 'srcs' });
         if (entry) srcList(entry, tab === 'all' || tab === 'legal' ? 4 : 6).forEach(function (b) { srcs.appendChild(b); });
         else srcs.appendChild(h('span', { class: 'src', text: 'Tidak legal untuk spesies ini' }));
+        var fl = flagChips(mv);
         var r = h('button', { class: 'mrow', type: 'button', disabled: taken },
           h('div', { class: 't' }, h('b', { text: mv.name }), typeChip(mv.type), h('span', { class: 'small muted', text: CAT_SHORT[mv.cat] }), taken ? h('span', { class: 'chip', text: 'sudah di slot ' + (used + 1) }) : (used === slot ? h('span', { class: 'chip accent', text: 'dipakai' }) : null)),
-          h('div', { class: 'st num', text: 'Pwr ' + (mv.power || '—') + ' · Acc ' + (mv.acc && mv.acc < 255 ? mv.acc : '—') + ' · PP ' + mv.pp }), srcs);
+          h('div', { class: 'st num', text: 'Pwr ' + (mv.power || '—') + ' · Acc ' + (mv.acc && mv.acc < 255 ? mv.acc : '—') + ' · PP ' + mv.pp }),
+          h('div', { class: 'd', text: mv.desc || '' }),
+          mv.eff ? h('div', { class: 'e' }, h('span', { class: 'lbl', text: 'Efek' }), h('span', { text: mv.eff })) : null,
+          fl.length ? h('div', { class: 'fl' }, fl) : null,
+          srcs);
         r.addEventListener('click', function () { closePicker(); onPick(id); });
         list.appendChild(r);
       });

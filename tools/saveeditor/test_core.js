@@ -283,6 +283,32 @@ t('data sanity: species, moves, items and TM table', function () {
   D.base.forEach(function (b, i) { assert.strictEqual(b.stats.length, 6); assert(b.growth < 4, 'growth @' + i); });
 });
 
+t('game descriptions: every ability and move has its text, effects are spelled out', function () {
+  assert.strictEqual(D.abilityDesc.length, K.NUM_ABILITIES);
+  D.abilityDesc.forEach(function (d, i) { assert(d && d.length > 5, 'ability ' + i); assert(!/[#<>@]/.test(d), 'raw token in ability ' + i + ': ' + d); });
+  var abil = function (name) { return D.abilityDesc[D.abilities.indexOf(name)]; };
+  assert.strictEqual(abil('Speed Boost'), 'Its Speed stat is gradually boosted.');
+  assert.strictEqual(abil('Compound Eyes'), "Boosts the Pok\u00e9mon's accuracy.");        // `#mon` + hyphenated line break joined
+  assert.strictEqual(abil('Damp'), 'Prevents self-destructing moves.');   // real hyphen kept
+  assert.strictEqual(abil('Magic Bounce'), 'Reflects status-changing moves.');
+  D.moves.forEach(function (m) {
+    assert(m.desc && m.desc.length > 3, 'move ' + m.name + ' lacks a description');
+    assert(!/[#<>@]/.test(m.desc), 'raw token in ' + m.name + ': ' + m.desc);
+  });
+  var mv = function (name) { return D.moves.filter(function (x) { return x.name === name; })[0]; };
+  assert.strictEqual(mv('Thunderbolt').desc, 'An attack that may cause paralysis.');
+  assert(/10%/.test(mv('Fire Punch').eff) && /Peluang/.test(mv('Fire Punch').eff));
+  assert(!/%/.test(mv('Zap Cannon').eff) && /Melumpuhkan/.test(mv('Zap Cannon').eff), 'a 100% effect is stated outright');
+  assert(!/%/.test(mv('Low Kick').eff), 'the unused effect chance of Low Kick is not shown');
+  assert(/3\/4/.test(mv('DrainingKiss').eff), 'per-move override');
+  assert(mv('Quick Attack').flags.indexOf('Prioritas +1') >= 0 && mv('Counter').flags.indexOf('Prioritas -5') >= 0);
+  assert(mv('Stone Edge').flags.indexOf('Critical hit tinggi') >= 0 && mv('Stone Edge').flags.indexOf('Kontak') < 0);
+  assert(mv('Fire Punch').flags.indexOf('Pukulan') >= 0 && mv('Fire Punch').flags.indexOf('Kontak') >= 0);
+  assert(!mv('Swords Dance').flags, 'plain status move has no flags');
+  assert(mv('Tackle').eff === undefined, 'a plain attack has no effect text');
+  assert.strictEqual(D.moves.filter(function (m) { return m.eff; }).length > 150, true);
+});
+
 t('species names are complete (fixed-width table, apostrophes)', function () {
   assert.strictEqual(E.speciesById[157].name, 'Typhlosion');
   assert.strictEqual(E.speciesById[83].name, "Farfetch'd");

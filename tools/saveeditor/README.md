@@ -11,10 +11,10 @@ di browser; file save tidak dikirim ke mana pun. Backup save asli dulu.
 |---|---|
 | Party & PC Box | Edit 6 slot party dan 20 box × 20 slot. Tambah, hapus, salin lalu tempel Pokémon, ganti nama box. |
 | Dasar | Spesies, form, nickname, level (exp ikut otomatis), exp, item yang dipegang, OT, ID trainer, egg. |
-| Nature, gender, ability, shiny | Dipilih lewat kontrol biasa. Gender dikunci untuk spesies dengan rasio tetap atau tanpa gender. |
+| Nature, gender, ability, shiny | Dipilih lewat kontrol biasa. Gender dikunci untuk spesies dengan rasio tetap atau tanpa gender. Di bawah pilihan ability tampil kotak **Fungsi ability**: deskripsi ability yang dipilih, persis teks di dalam game, dan ikut berganti saat slot ability diubah. |
 | PID | PID dibuat otomatis dari kombinasi nature + gender + ability + shiny + egg + form. PID hex manual juga bisa diketik dan diurai balik ke kombinasinya. |
 | IV & EV | IV 0–15 per stat, EV mengikuti mode di save (modern: 252 per stat, total 510; klasik: 255 per stat), Hyper Training, stat akhir dihitung langsung dengan rumus game. |
-| Move | 4 slot, PP Up, dan picker dengan tab **Bisa dipelajari / Level-up / TM-HM / Tutor / Egg / Pre-evo / Semua move**, pencarian, tipe, kategori, power, akurasi, PP, dan badge sumbernya (mis. `Lv 48`, `TM35`, `Tutor`, `Egg move`, `Pre-evo: Cyndaquil Lv 40`). Move di luar daftar legal ditandai. |
+| Move | 4 slot, PP Up, dan picker dengan tab **Bisa dipelajari / Level-up / TM-HM / Tutor / Egg / Pre-evo / Semua move**, pencarian, tipe, kategori, power, akurasi, PP, dan badge sumbernya (mis. `Lv 48`, `TM35`, `Tutor`, `Egg move`, `Pre-evo: Cyndaquil Lv 40`). Move di luar daftar legal ditandai. Tiap baris di picker menampilkan deskripsi move di game, **efek**-nya (mis. "Peluang 10% membakar (burn) target") dan tag khusus (prioritas, critical hit tinggi, kontak, pukulan, suara, tebasan, angin, bola, bubuk, pulse, menembus Substitute). Pencarian juga mencari di teks efek (mis. `membakar`, `flinch`). Move yang sudah dipilih menampilkan kartu detail yang sama di bawah slotnya. |
 | Pokérus | Tidak ada, terinfeksi (strain 1–4 dan sisa hari), atau sembuh. |
 | Tas | Items, Medicine, Balls, Berries, PC Items (jumlah dan kapasitas), TM/HM, Key Items, uang. |
 | Konverter v10 → v11 | Save versi 10 dikonversi otomatis saat dibuka, supaya game versi 11 (layar "Game version: 00011 / Save version: 00010") bisa Continue. Lihat bagian di bawah. |
@@ -71,6 +71,12 @@ python3 tools/saveeditor/build.py                      # -> tools/saveeditor/sav
 python3 tools/saveeditor/build.py --artifact DIR       # fragmen halaman + data.json untuk di-host (data diambil lewat fetch)
 ```
 
+Deskripsi ability dan move dibaca dari `data/abilities/descriptions.asm` dan `data/moves/descriptions.asm` (ROM
+menyimpannya terkompres, jadi sumbernya dipakai langsung; blok `if DEF(FAITHFUL)` diselesaikan untuk build biasa),
+sedangkan prioritas, critical hit, kontak, dan tag lain dibaca dari daftar di `data/moves/*.asm`. Penjelasan efek
+ditulis di `effect_text.py` (satu entri per `EFFECT_*`, dicocokkan dengan skrip efek di `data/moves/effects.asm` dan
+perintah battle di `engine/battle`); `extract_data.py` memberi peringatan kalau ada efek baru yang belum punya teks.
+
 `data.json`, `migrate_data.json` dan `saveeditor.html` ikut di-commit supaya editor bisa dipakai tanpa build.
 Jalankan ulang langkah di atas setiap kali data game atau tata letak save berubah (mis. versi baru). Tabel
 konverter dibuat dari repositori patcher dan diperiksa terhadap `.sym` build Anda; berhenti dengan galat kalau
@@ -123,6 +129,7 @@ python3 tools/saveeditor/verify_continue_in_emulator.py --rom polishedcrystal-3.
 - Pokédex tidak diperbarui saat spesies baru ditambahkan atau diganti.
 - Surat yang dibawa Pokémon, flag event, dan data cerita tidak diedit.
 - Move ilegal tetap bisa disimpan (hanya ditandai).
+- Deskripsi ability dan move memakai teks game apa adanya (bahasa Inggris); penjelasan efek dan tag ditulis dalam Bahasa Indonesia. Teks diambil dari build biasa, bukan varian `FAITHFUL`.
 - Nickname dan nama OT dibatasi ke karakter yang selamat dari penyimpanan 7 bit di PC.
 - Konverter hanya v10 → v11 untuk save di lantai 2 Pokémon Center. Build pengembangan yang mengubah tata letak
   save tapi masih menulis versi 10 tidak bisa dibedakan dari rilis 3.2.x; pakai save yang terakhir ditulis game rilis.
