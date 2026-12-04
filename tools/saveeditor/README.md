@@ -15,6 +15,8 @@ di browser; file save tidak dikirim ke mana pun. Backup save asli dulu.
 | PID | PID dibuat otomatis dari kombinasi nature + gender + ability + shiny + egg + form. PID hex manual juga bisa diketik dan diurai balik ke kombinasinya. |
 | IV & EV | IV 0–15 per stat, EV mengikuti mode di save (modern: 252 per stat, total 510; klasik: 255 per stat), Hyper Training, stat akhir dihitung langsung dengan rumus game. |
 | Move | 4 slot, PP Up, dan picker dengan tab **Bisa dipelajari / Level-up / TM-HM / Tutor / Egg / Pre-evo / Semua move**, pencarian, tipe, kategori, power, akurasi, PP, dan badge sumbernya (mis. `Lv 48`, `TM35`, `Tutor`, `Egg move`, `Pre-evo: Cyndaquil Lv 40`). Move di luar daftar legal ditandai. Tiap baris di picker menampilkan deskripsi move di game, **efek**-nya (mis. "Peluang 10% membakar (burn) target") dan tag khusus (prioritas, critical hit tinggi, kontak, pukulan, suara, tebasan, angin, bola, bubuk, pulse, menembus Substitute). Pencarian juga mencari di teks efek (mis. `membakar`, `flinch`). Move yang sudah dipilih menampilkan kartu detail yang sama di bawah slotnya. |
+| Type coverage | Tepat di bawah bagian Move: ringkasan serangan terbaik dari moveset terhadap tiap tipe lawan, dikelompokkan **Super effective (2×) / Netral (1×) / Not very effective (½×)** dan **Tidak berefek (0×)** bila ada, lengkap dengan move mana yang menjangkaunya. "Rincian per move" membuka tabel semua move × 18 tipe. Tabel tipe dibaca dari `TypeMatchups` di ROM (ditambah Ground → Flying, yang di game ditentukan lewat status melayang). Hidden Power dihitung dengan tipe dari IV Pokémon itu dan ikut berubah saat IV diedit; move status dan move damage tetap (Seismic Toss, Counter, dst.) dilewati. Hanya berdasarkan tipe move: ability, item, dan STAB tidak diperhitungkan. |
+| Opsi gameplay | Panel di paling atas (lipat/buka) berisi semua opsi layar New Game: Nature, Ability, split fisik/spesial, perolehan EV (mati/klasik/modern), perolehan Exp (lama/baru/mati), bonus keakraban, real-time clock, IV sempurna, Pokémon tukaran patuh, evolusi saat battle, variasi warna, plus penanda **Tampilkan layar opsi awal saat Continue**. Tombol "Bawaan game baru" memakai nilai `DefaultOptions` dari ROM. Perubahan langsung berlaku di editor (stat, batas EV, kategori move, catatan ability) dan ditulis ke salinan utama dan cadangan (`sOptions`, `sBackupOptions`) saat diunduh. Bit lain di byte opsi dipertahankan. |
 | Pokérus | Tidak ada, terinfeksi (strain 1–4 dan sisa hari), atau sembuh. |
 | Tas | Items, Medicine, Balls, Berries, PC Items (jumlah dan kapasitas), TM/HM, Key Items, uang. |
 | Konverter v10 → v11 | Save versi 10 dikonversi otomatis saat dibuka, supaya game versi 11 (layar "Game version: 00011 / Save version: 00010") bisa Continue. Lihat bagian di bawah. |
@@ -90,9 +92,9 @@ python3 tools/saveeditor/gen_migrate_data.py /path/to/patcher --game-sym polishe
 ## Pengujian
 
 ```sh
-node tools/saveeditor/test_core.js        # 20 unit test: format struct, checksum, PID, legalitas move, bag, boxes, zip
+node tools/saveeditor/test_core.js        # 27 unit test: format struct, checksum, PID, legalitas move, bag, boxes, zip, opsi game baru, tabel tipe, coverage
 node tools/saveeditor/test_migrate.js     # 17 unit test konverter v10 → v11: Arbok, event, Pokédex, map, opsi, penolakan
-node tools/saveeditor/test_ui.js          # UI di Chromium headless (butuh `playwright`): edit, unduh, baca ulang, konversi otomatis
+node tools/saveeditor/test_ui.js          # UI di Chromium headless (butuh `playwright`): edit, unduh, baca ulang, konversi otomatis, type coverage, panel opsi
 
 pip install pyboy
 python3 tools/saveeditor/verify_in_emulator.py        # 80 entri box buatan core.js dibaca DecodeTempMon milik game
@@ -114,6 +116,10 @@ python3 tools/saveeditor/verify_continue_in_emulator.py --rom polishedcrystal-3.
     --save lama-v10.sav --save baru-v11.sav [--shots DIR] [--clear-initial-options]
 ```
 
+Skrip yang sama membuktikan opsi gameplay hasil editor: setelah Continue ia membaca `wInitialOptions` dan
+`wInitialOptions2` dari WRAM, dan `--expect-options A,B` menggagalkan pemeriksaan bila game memuat nilai lain
+(save dengan penanda "layar opsi awal" membuka layar opsi asli di game saat Continue).
+
 ## Format yang ditulis
 
 - Save SRAM 32 KB (MBC3). Salinan utama dan cadangan (`sBackup*`) selalu ditulis bersamaan; game memuat cadangan ke salinan aktif.
@@ -123,12 +129,15 @@ python3 tools/saveeditor/verify_continue_in_emulator.py --rom polishedcrystal-3.
 - PC: pokedb 49 byte per Pokémon (nama 7 bit, checksum di bit atas), dua bank, tiga seksi; tiap box menyimpan penunjuk entri dan bit bank.
 - "PID" = 2 byte kepribadian: byte 0 = `shiny(7) ability(6-5) nature(4-0)`, byte 1 = `gender(7, 1 = betina) egg(6) spesies-ekstra(5) form(4-0)`.
 - Rumus stat, exp, PP, dan indeks spesies/form (`baseIndex`) mengikuti kode game.
+- Opsi game baru: `wInitialOptions` (bit 0 nature, 1 ability, 2 variasi warna, 3 IV sempurna, 4 tukaran patuh, 5 keakraban, 6 exp berskala, 7 split fisik/spesial) dan `wInitialOptions2` (bit 0–1 mode EV, 2 tanpa exp, 3 RTC, 4 evolusi saat battle, 7 tampilkan layar opsi di Continue). Disimpan di `sOptions` dan `sBackupOptions` (di luar area checksum), jadi keduanya ditulis bersamaan.
 
 ## Batasan
 
 - Pokédex tidak diperbarui saat spesies baru ditambahkan atau diganti.
 - Surat yang dibawa Pokémon, flag event, dan data cerita tidak diedit.
 - Move ilegal tetap bisa disimpan (hanya ditandai).
+- Type coverage tidak menghitung ability (mis. Levitate), item, STAB, cuaca, atau efek move yang mengubah tipe di tengah battle; lawan dua tipe dihitung dengan mengalikan dua nilai tipe tunggal.
+- Mengubah opsi tidak mengubah Pokémon yang sudah ada: IV dan EV tersimpan tetap, hanya cara game menghitung stat (dan, untuk EV, batasnya) yang berbeda.
 - Deskripsi ability dan move memakai teks game apa adanya (bahasa Inggris); penjelasan efek dan tag ditulis dalam Bahasa Indonesia. Teks diambil dari build biasa, bukan varian `FAITHFUL`.
 - Nickname dan nama OT dibatasi ke karakter yang selamat dari penyimpanan 7 bit di PC.
 - Konverter hanya v10 → v11 untuk save di lantai 2 Pokémon Center. Build pengembangan yang mengubah tata letak

@@ -382,6 +382,80 @@
     }
 
     // ------------------------------------------------------------------
+    // new-game options (wInitialOptions / wInitialOptions2, constants/ram_constants.asm)
+    // ------------------------------------------------------------------
+    var OPT1 = { natures: K.NATURES_OPT, abilities: K.ABILITIES_OPT, colorVary: K.COLOR_VARY_OPT, perfectIVs: K.PERFECT_IVS_OPT,
+                 tradedObey: K.TRADED_AS_OT_OPT, affection: K.AFFECTION_OPT, pss: K.PSS_OPT };
+    var OPT2 = { rtc: K.RTC_OPT, evolveInBattle: K.EVOLVE_IN_BATTLE_OPT, resetPrompt: K.RESET_INIT_OPTS };
+    function decodeOptions(o1, o2) {
+      var o = { raw: [o1, o2], evMode: o2 & K.EV_OPTMASK };
+      Object.keys(OPT1).forEach(function (k) { o[k] = !!((o1 >> OPT1[k]) & 1); });
+      Object.keys(OPT2).forEach(function (k) { o[k] = !!((o2 >> OPT2[k]) & 1); });
+      // experience: "none" wins over "scaled" (InitialOptions_ExpScaling)
+      o.exp = (o2 >> K.NO_EXP_OPT) & 1 ? 'none' : ((o1 >> K.SCALED_EXP_OPT) & 1 ? 'new' : 'old');
+      return o;
+    }
+    /** The two option bytes for `o`, keeping every bit that is not an option we know (o1/o2 = the current bytes). */
+    function encodeOptions(o, o1, o2) {
+      function put(v, bit, on) { return on ? v | (1 << bit) : v & ~(1 << bit) & 0xff; }
+      Object.keys(OPT1).forEach(function (k) { o1 = put(o1, OPT1[k], o[k]); });
+      Object.keys(OPT2).forEach(function (k) { o2 = put(o2, OPT2[k], o[k]); });
+      o1 = put(o1, K.SCALED_EXP_OPT, o.exp === 'new');
+      o2 = put(o2, K.NO_EXP_OPT, o.exp === 'none');
+      var ev = Math.max(0, Math.min(K.EVS_OPT_MODERN, o.evMode | 0));
+      o2 = (o2 & ~K.EV_OPTMASK & 0xff) | ev;
+      return [o1 & 0xff, o2 & 0xff];
+    }
+    var defaultOptions = decodeOptions(D.defaultOptions[0], D.defaultOptions[1]);
+
+    // ------------------------------------------------------------------
+    // type chart / move coverage
+    // ------------------------------------------------------------------
+    var NTYPES = D.types.indexOf('???');                    // real types are 0 .. NTYPES-1
+    var chart = {};
+    D.typeChart.forEach(function (r) { chart[r[0] * 32 + r[1]] = r[2]; });
+    /** damage multiplier of attacking type `att` against the single defending type `def` (0, 0.5, 1 or 2) */
+    function typeMult(att, def) { var v = chart[att * 32 + def]; return v === undefined ? 1 : v; }
+    /** Hidden Power's type from the six IVs (hp atk def spe sat sdf), GetHiddenPowerType in engine/battle/hidden_power.asm */
+    function hiddenPowerType(dvs) {
+      var b = 0;
+      for (var i = 0; i < 6; i++) b |= (dvs[i] & 1) << i;
+      return b === 63 ? K.FAIRY : (b >> 2) + 1;
+    }
+    function moveType(mv, m) { return mv.vtype && m ? hiddenPowerType(m.dvs) : mv.type; }
+    /** 0 physical, 1 special, 2 status. Without the physical/special split the type decides (GetFixedCategory). */
+    function moveCategory(mv, opts, m) {
+      if (mv.cat === 2) return 2;
+      if (opts && opts.pss === false) return moveType(mv, m) >= K.SPECIAL_TYPES ? 1 : 0;
+      return mv.cat;
+    }
+    /**
+     * What a moveset can hit, by move type only (abilities, items and STAB are not considered).
+     * Status moves and fixed-damage moves (Seismic Toss, Counter, ...) are skipped.
+     * groups.* list the defending types for which the best damaging move is: super effective (2x),
+     * neutral (1x), not very effective (0.5x) or without effect (0x).
+     */
+    function coverage(m) {
+      var used = [], skipped = [];
+      m.moves.forEach(function (id) {
+        var mv = id ? moveById[id] : null;
+        if (!mv) return;
+        if (mv.cat === 2) skipped.push({ id: id, name: mv.name, why: 'status' });
+        else if (mv.fixed) skipped.push({ id: id, name: mv.name, why: 'fixed' });
+        else used.push({ id: id, name: mv.name, type: moveType(mv, m) });
+      });
+      var groups = { super: [], neutral: [], resisted: [], immune: [] };
+      used.forEach(function (u) { u.mults = []; });
+      for (var d = 0; d < NTYPES; d++) {
+        var best = -1;
+        used.forEach(function (u) { var x = typeMult(u.type, d); u.mults.push(x); if (x > best) best = x; });
+        if (!used.length) continue;
+        groups[best >= 2 ? 'super' : best === 1 ? 'neutral' : best === 0.5 ? 'resisted' : 'immune'].push(d);
+      }
+      return { moves: used, skipped: skipped, groups: groups, ntypes: NTYPES };
+    }
+
+    // ------------------------------------------------------------------
     // the save file
     // ------------------------------------------------------------------
     function Save(bytes) {
@@ -434,7 +508,16 @@
     P.options = function () {
       var o1 = this.b[L.sOptions + (L.wInitialOptions - L.wOptions)];
       var o2 = this.b[L.sOptions + (L.wInitialOptions2 - L.wOptions)];
-      return { natures: !!(o1 & 1), abilities: !!(o1 & 2), perfectIVs: !!(o1 & 8), evMode: o2 & 3, raw: [o1, o2] };
+      return decodeOptions(o1, o2);
+    };
+    /** Write the new-game options to both copies (sOptions and sBackupOptions are outside the checksummed area). */
+    P.setOptions = function (o) {
+      var b = this.b, d1 = L.wInitialOptions - L.wOptions, d2 = L.wInitialOptions2 - L.wOptions;
+      [L.sOptions, L.sBackupOptions].forEach(function (base) {
+        if (base == null) return;
+        var enc = encodeOptions(o, b[base + d1], b[base + d2]);
+        b[base + d1] = enc[0]; b[base + d2] = enc[1];
+      });
     };
     P.trainer = function () {
       var c = this.copies[0], b = this.b;
@@ -702,7 +785,9 @@
       learnable: learnable, defaultMoves: defaultMoves, maxPP: maxPP,
       decodePartyMon: decodePartyMon, encodePartyMon: encodePartyMon, decodeBoxMon: decodeBoxMon, encodeBoxMon: encodeBoxMon,
       dbChecksum: dbChecksum, dbChecksumOk: dbChecksumOk, newMon: newMon, baseMon: baseMon,
-      sevenBit: sevenBit, unSevenBit: unSevenBit
+      sevenBit: sevenBit, unSevenBit: unSevenBit,
+      decodeOptions: decodeOptions, encodeOptions: encodeOptions, defaultOptions: defaultOptions,
+      typeMult: typeMult, hiddenPowerType: hiddenPowerType, moveType: moveType, moveCategory: moveCategory, coverage: coverage, NTYPES: NTYPES
     };
   }
 

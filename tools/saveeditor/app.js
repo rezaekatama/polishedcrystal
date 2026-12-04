@@ -7,7 +7,8 @@
   var S = {
     sav: null, name: '', demo: false, size: 0, status: null, opts: null, trainer: null, conv: null, orig: null,
     party: [], boxes: [], bag: null, money: 0,
-    tab: 'party', box: 0, sel: null, clip: null, bagTab: 'items', dirty: false, bagDirty: false, partyLen: 0
+    tab: 'party', box: 0, sel: null, clip: null, bagTab: 'items', dirty: false, bagDirty: false, partyLen: 0,
+    optsOpen: false, optsKey: '', optsOrig: null, optsDirty: false
   };
   var DL = null; // `downloads` capability when the page runs inside the Claude viewer
   var STAT_ORDER = [0, 1, 2, 4, 5, 3];            // HP Atk Def SpA SpD Spe (core order is HP Atk Def Spe SpA SpD)
@@ -107,7 +108,7 @@
     if (!st.checkValues) { toast('Ini bukan save Polished Crystal (penanda save tidak cocok).'); return false; }
     S.conv = prep.conv; S.orig = prep.orig; S.rawName = name;
     S.sav = sav; S.name = name; S.demo = !!demo; S.size = bytes.length; S.status = st;
-    S.opts = sav.options(); S.trainer = sav.trainer(); S.party = sav.getParty();
+    S.opts = sav.options(); optsSnapshot(); S.trainer = sav.trainer(); S.party = sav.getParty();
     S.boxes = sav.getBoxes().map(function (bx) {
       return { name: bx.name, theme: bx.theme, slots: bx.slots, orig: bx.slots.map(Boolean), origName: bx.name.slice() };
     });
@@ -145,15 +146,17 @@
     if (full) throw new Error('Database PC penuh, tidak ada tempat untuk Pokémon baru.');
     if (S.bagDirty) sav.setBag(S.bag);
     sav.setMoney(S.money);
+    if (S.optsDirty) sav.setOptions(S.opts);       // both copies; untouched options leave the save byte-identical
     return sav.finalize();
   }
   function markClean() {
+    optsSnapshot();
     S.party.forEach(function (m) { m._dirty = false; });
     S.boxes.forEach(function (bx) {
       bx.orig = bx.slots.map(Boolean); bx.origName = bx.name.slice();
       bx.slots.forEach(function (m) { if (m) m._dirty = false; });
     });
-    S.dirty = false; S.bagDirty = false; S.partyLen = S.party.length; syncHeader();
+    S.dirty = false; S.bagDirty = false; S.partyLen = S.party.length; syncHeader(); syncOptsView();
   }
   function outName() {
     var base = (S.name || 'polished-crystal.sav').replace(/\.(zip)$/i, '');
@@ -220,6 +223,120 @@
   }
   function seg(buttons) { return h('div', { class: 'seg', role: 'group' }, buttons); }
 
+  // ------------------------------------------------------------------ new-game options
+  // The screen shown at New Game (engine/menus/initial_options_menu.asm), in the game's own order.
+  // `en` is the name the game shows; the text of each hint follows data/options/initial_options_descriptions.asm.
+  var OPT_KEYS = ['natures', 'abilities', 'colorVary', 'perfectIVs', 'tradedObey', 'affection', 'pss', 'rtc', 'evolveInBattle', 'resetPrompt', 'evMode', 'exp'];
+  function evText(n) { return n === K.EVS_OPT_MODERN ? 'Maks ' + K.MODERN_MAX_EV + ' EV per stat, total ' + K.MODERN_EV_LIMIT + '.' : 'Tiap stat bisa sampai 255 EV, seperti stat exp zaman Gen 1–2.'; }
+  var OPT_DEFS = [];
+  function buildOptDefs() {      // needs the game constants, so it runs once the data is loaded
+  OPT_DEFS = [
+    { k: 'natures', kind: 'switch', label: 'Nature', en: 'Natures', hint: 'Nature menaikkan satu stat dan menurunkan stat lain sebesar 10%. Mati: semua nature netral.' },
+    { k: 'abilities', kind: 'switch', label: 'Ability', en: 'Abilities', hint: 'Ability bisa berefek di dalam maupun di luar pertarungan. Mati: ability tidak berlaku.' },
+    { k: 'pss', kind: 'switch', label: 'Split fisik/spesial', en: 'Phys/Spcl split', hint: 'Aktif: tiap move fisik atau spesial sendiri-sendiri (gaya Gen 4). Mati: ditentukan tipe move (gaya Gen 1–3).' },
+    { k: 'evMode', kind: 'seg', label: 'Perolehan EV', en: 'EV gain', choices: [
+      [K.EVS_OPT_DISABLED, 'Mati', 'EV tidak didapat dan tidak memengaruhi stat.'],
+      [K.EVS_OPT_CLASSIC, 'Klasik', evText(K.EVS_OPT_CLASSIC)],
+      [K.EVS_OPT_MODERN, 'Modern', evText(K.EVS_OPT_MODERN)]] },
+    { k: 'exp', kind: 'seg', label: 'Perolehan Exp', en: 'Experience gain', choices: [
+      ['old', 'Lama', 'Rumus Gen 1–4: Exp tidak diskalakan oleh level lawan.'],
+      ['new', 'Baru', 'Rumus Gen 5/7: Exp lebih besar dari lawan berlevel tinggi, lebih kecil dari lawan berlevel rendah.'],
+      ['none', 'Mati', 'Tidak ada Exp dari battle (tantangan). Exp. Candy dan Rare Candy tetap bekerja.']] },
+    { k: 'affection', kind: 'switch', label: 'Bonus keakraban', en: 'Affection bonus', hint: 'Pokémon yang akrab dengan Anda mendapat keuntungan di pertarungan (gaya Gen 6).' },
+    { k: 'rtc', kind: 'switch', label: 'Real-time clock', en: 'Real-time clock', hint: 'Aktif: waktu dilacak lewat RTC. Matikan jika cartridge atau emulator tanpa RTC; satu hari di game lalu berlangsung ' + (24 / K.NO_RTC_SPEEDUP) + ' jam.' },
+    { k: 'perfectIVs', kind: 'switch', label: 'IV sempurna', en: 'Perfect stats', hint: 'Stat dihitung seolah IV 15 untuk Pokémon Anda dan lawan. Nilai IV yang tersimpan tidak berubah.' },
+    { k: 'tradedObey', kind: 'switch', label: 'Pokémon tukaran patuh', en: 'Traded mon obey', hint: 'Pokémon hasil tukar patuh dan bisa diberi nickname, tapi Exp. Point-nya tidak mendapat bonus.' },
+    { k: 'evolveInBattle', kind: 'switch', label: 'Evolusi saat battle', en: 'Evolve in battle', hint: 'Pokémon bisa berevolusi di tengah battle trainer (terinspirasi anime).' },
+    { k: 'colorVary', kind: 'switch', label: 'Variasi warna', en: 'Color variation', hint: 'Warna tiap Pokémon, biasa maupun shiny, sedikit bervariasi. Acak semu dan tidak terkait kualitas stat.' }
+  ];
+  }
+  var EV_SHORT = ['EV mati', 'EV klasik', 'EV modern'];
+  var EXP_SHORT = { old: 'Exp lama', 'new': 'Exp baru', none: 'tanpa Exp' };
+  var OV = null; // widgets of the options panel currently on screen
+  function optsKey(o) { return OPT_KEYS.map(function (k) { return String(o[k]); }).join('|'); }
+  function optsSnapshot() {
+    S.optsKey = optsKey(S.opts); S.optsDirty = false;
+    S.optsOrig = {}; OPT_KEYS.forEach(function (k) { S.optsOrig[k] = S.opts[k]; });
+  }
+  function optSummary(o) {
+    var on = OPT_DEFS.filter(function (d) { return d.kind === 'switch' && o[d.k]; }).map(function (d) { return d.label; });
+    return 'Aktif: ' + (on.length ? on.join(', ') : 'tidak ada') + ' · ' + (EV_SHORT[o.evMode] || 'EV ?') + ' · ' + (EXP_SHORT[o.exp] || 'Exp ?');
+  }
+  /** push S.opts into the widgets, header and Info tab (never re-creates the panel, so keyboard focus stays put) */
+  function syncOptsView() {
+    var o = S.opts;
+    if (OV) {
+      OPT_DEFS.forEach(function (d) {
+        if (d.kind === 'seg') {
+          var cur = null;
+          d.choices.forEach(function (c) {
+            var on = o[d.k] === c[0]; if (on) cur = c;
+            OV.seg[d.k][c[0]].setAttribute('aria-pressed', on ? 'true' : 'false');
+          });
+          OV.segHint[d.k].textContent = cur ? cur[2] : 'Nilai di save (' + o[d.k] + ') tidak dikenal. Pilih salah satu untuk menggantinya.';
+        } else OV.sw[d.k].checked = !!o[d.k];
+      });
+      OV.reset.checked = !!o.resetPrompt;
+      OV.changed.hidden = !S.optsDirty;
+      OV.sum.textContent = optSummary(o);
+    }
+    var info = $('#info-opts'); if (info) info.textContent = optSummary(o);
+  }
+  function onOptsChange() {
+    S.optsDirty = optsKey(S.opts) !== S.optsKey;
+    if (S.optsDirty) S.dirty = true;
+    syncOptsView(); syncHeader();
+    // stat, EV limits, ability and move categories all depend on these options
+    if (S.tab === 'party' || S.tab === 'boxes') rebuildEditor();
+  }
+  function renderOptions() {
+    OV = { sw: {}, seg: {}, segHint: {} };
+    var det = h('details', { class: 'panel opts', id: 'opts', open: S.optsOpen });
+    det.addEventListener('toggle', function () { S.optsOpen = det.open; });
+    OV.changed = h('span', { class: 'chip warn', id: 'opts-changed', text: 'diubah', hidden: !S.optsDirty });
+    OV.sum = h('span', { class: 'optsum small muted', id: 'opts-sum' });
+    det.appendChild(h('summary', null, h('span', { class: 'ttl', text: 'Opsi gameplay (seperti saat New Game)' }), OV.changed, OV.sum));
+    var body = h('div', { class: 'optbody' });
+    body.appendChild(h('p', { class: 'small muted', style: 'margin:10px 0 6px', text: 'Sama dengan layar opsi saat memulai game baru, tapi bisa diubah kapan saja untuk save ini. Berlaku untuk seluruh save; Pokémon yang sudah ada tidak diubah (IV dan EV tersimpan tetap, hanya cara game menghitungnya yang berbeda). Ditulis ke salinan utama dan cadangan saat Anda menekan “Unduh”.' }));
+    var grid = h('div', { class: 'optgrid' });
+    OPT_DEFS.forEach(function (d) {
+      var id = 'opt-' + d.k, title = h('span', null, h('b', { text: d.label }), h('span', { class: 'en', text: d.en }));
+      if (d.kind === 'switch') {
+        var cb = h('input', { type: 'checkbox', id: id, checked: !!S.opts[d.k] });
+        cb.addEventListener('change', function () { S.opts[d.k] = cb.checked; onOptsChange(); });
+        OV.sw[d.k] = cb;
+        grid.appendChild(h('label', { class: 'optrow', for: id }, cb, h('span', { class: 'ot' }, title, h('span', { class: 'od', text: d.hint }))));
+        return;
+      }
+      OV.seg[d.k] = {}; OV.segHint[d.k] = h('span', { class: 'od', id: id + '-hint' });
+      var group = h('div', { class: 'seg', role: 'group', 'aria-label': d.label + ' (' + d.en + ')', 'aria-describedby': id + '-hint' });
+      d.choices.forEach(function (c) {
+        var b = h('button', { type: 'button', id: id + '-' + c[0], 'aria-pressed': 'false' }, c[1]);
+        b.addEventListener('click', function () { S.opts[d.k] = c[0]; onOptsChange(); });
+        OV.seg[d.k][c[0]] = b; group.appendChild(b);
+      });
+      grid.appendChild(h('div', { class: 'optrow segrow' }, h('span', { class: 'ot' }, title, group, OV.segHint[d.k])));
+    });
+    body.appendChild(grid);
+    OV.reset = h('input', { type: 'checkbox', id: 'opt-resetPrompt', checked: !!S.opts.resetPrompt });
+    OV.reset.addEventListener('change', function () { S.opts.resetPrompt = OV.reset.checked; onOptsChange(); });
+    body.appendChild(h('label', { class: 'optrow', for: 'opt-resetPrompt', style: 'margin-top:6px; border-top: 1px solid var(--line)' }, OV.reset,
+      h('span', { class: 'ot' }, h('span', null, h('b', { text: 'Tampilkan layar opsi awal saat Continue' })),
+        h('span', { class: 'od', text: 'Saat Anda memilih Continue, game membuka layar opsi awal yang sama seperti di New Game, lalu mematikan penanda ini sendiri. Cara resmi untuk mengubah opsi dari dalam game.' }))));
+    body.appendChild(h('div', { class: 'row', style: 'margin-top:8px' },
+      h('button', { class: 'btn sm', type: 'button', id: 'opt-default', onclick: function () {
+        var d = E.defaultOptions; OPT_KEYS.forEach(function (k) { if (k !== 'resetPrompt') S.opts[k] = d[k]; });
+        onOptsChange(); toast('Opsi diatur ke bawaan game baru.');
+      } }, 'Bawaan game baru'),
+      h('button', { class: 'btn sm ghost', type: 'button', id: 'opt-revert', onclick: function () {
+        OPT_KEYS.forEach(function (k) { S.opts[k] = S.optsOrig[k]; });
+        onOptsChange(); toast('Opsi dikembalikan ke isi save.');
+      } }, 'Kembalikan ke isi save')));
+    det.appendChild(body);
+    syncOptsView();
+    return det;
+  }
+
   // ------------------------------------------------------------------ header / tabs
   function syncHeader() {
     var chip = $('#filechip');
@@ -247,6 +364,7 @@
     renderTabs(); syncHeader();
     var main = $('#main'); main.textContent = '';
     main.appendChild(renderBanners());
+    main.appendChild(renderOptions());
     if (S.tab === 'party' || S.tab === 'boxes') main.appendChild(renderMonTab());
     else if (S.tab === 'bag') main.appendChild(renderBag());
     else main.appendChild(renderInfo());
@@ -497,6 +615,7 @@
       abilDesc.appendChild(h('span', { class: 'lbl', text: 'Fungsi ability' }));
       abilDesc.appendChild(h('b', { text: D.abilities[aid] || '?' }));
       abilDesc.appendChild(h('span', { text: ' \u2014 ' + ((D.abilityDesc || [])[aid] || 'Tidak ada deskripsi.') }));
+      if (!S.opts.abilities) abilDesc.appendChild(h('div', { class: 'warnline', id: 'f-ability-off', text: 'Opsi “Ability” mati di save ini, jadi ability tidak berlaku saat bermain. Pilihan tetap tersimpan di PID.' }));
     }
     var shinyBox = h('input', { type: 'checkbox', id: 'f-shiny', checked: !!m.shiny });
     shinyBox.addEventListener('change', function () { m.shiny = shinyBox.checked ? 1 : 0; touch(); refs.refreshPID(); relist(); });
@@ -581,7 +700,7 @@
     refs.refreshStats = function () {
       var st = E.calcStats(m, S.opts), tot = 0;
       STAT_ORDER.forEach(function (i) {
-        var mult = i > 0 ? E.natureMultiplier(m.nature, i) : 10;
+        var mult = i > 0 && S.opts.natures ? E.natureMultiplier(m.nature, i) : 10;   // no nature effect when the option is off
         finCells[i].textContent = String(st[i]) + (mult === 11 ? ' ▲' : mult === 9 ? ' ▼' : '');
         finCells[i].className = 'fin' + (mult === 11 ? ' up' : mult === 9 ? ' dn' : '');
         tot += m.evs[i];
@@ -589,6 +708,7 @@
       evTotalEl.textContent = evMode === 0 ? 'EV dimatikan di opsi save (nilai tetap disimpan, tapi tidak memengaruhi stat).' :
         'Total EV ' + tot + (evTotalCap === Infinity ? '' : ' / ' + evTotalCap) + ' · maks ' + evCap + ' per stat';
       evTotalEl.className = 'small ' + (tot > evTotalCap ? 'badline' : 'muted');
+      if (refs.refreshMoves) refs.refreshMoves();     // Hidden Power's type follows the IVs
     };
     function setAll(arr, key, fn) { for (var i = 0; i < 6; i++) arr[i] = fn(i); touch(); rebuildEditor(); }
     var evPresets = [['Atk + Spe', [1, 3, 0]], ['SpA + Spe', [4, 3, 0]], ['HP + Def', [0, 2, 5]], ['HP + SpD', [0, 5, 2]]];
@@ -610,7 +730,11 @@
     root.appendChild(sStats);
 
     // ---- moves
-    root.appendChild(buildMoves(m, base, touch, relist));
+    var coverage = buildCoverage(m);
+    root.appendChild(buildMoves(m, base, touch, relist, refs));
+    root.appendChild(coverage.el);
+    var moveMeta = refs.refreshMoves;
+    refs.refreshMoves = function () { if (moveMeta) moveMeta(); coverage.update(); };
 
     // ---- misc
     var sMisc = h('section', { class: 'sect' }, h('h3', { text: 'Lain-lain' }));
@@ -648,6 +772,68 @@
     return root;
   }
 
+  // ------------------------------------------------------------------ type coverage
+  var COV_GROUPS = [
+    ['super', 'Super effective', '2×', 'good'],
+    ['neutral', 'Netral', '1×', ''],
+    ['resisted', 'Not very effective', '½×', 'warn'],
+    ['immune', 'Tidak berefek', '0×', 'bad']
+  ];
+  function multText(x) { return x === 2 ? '2×' : x === 1 ? '1×' : x === 0.5 ? '½×' : '0×'; }
+  function multClass(x) { return x === 2 ? 'x2' : x === 1 ? 'x1' : x === 0.5 ? 'xh' : 'x0'; }
+  /** "what can this moveset hit": the best damaging move against each defending type, grouped by effectiveness */
+  function buildCoverage(m) {
+    var sec = h('section', { class: 'sect cov', id: 'coverage', 'aria-label': 'Type coverage' }, h('h3', { text: 'Type coverage' }));
+    var body = h('div', { id: 'coverage-body' });
+    sec.appendChild(body);
+    function update() {
+      var c = E.coverage(m); body.textContent = '';
+      if (!c.moves.length) {
+        body.appendChild(h('p', { class: 'small muted', id: 'cov-empty', style: 'margin:6px 0 0', text: 'Belum ada move serangan di moveset ini, jadi belum ada yang bisa dihitung.' }));
+      } else {
+        body.appendChild(h('p', { class: 'small muted', style: 'margin:0 0 8px', text: 'Serangan terbaik dari moveset ini terhadap tiap tipe lawan (satu tipe). Untuk lawan dua tipe, kalikan kedua nilainya.' }));
+        var wrap = h('div', { class: 'covgroups' });
+        COV_GROUPS.forEach(function (g) {
+          var list = c.groups[g[0]];
+          if (!list.length && g[0] === 'immune') return;
+          var items = list.map(function (d) {
+            var best = Math.max.apply(null, c.moves.map(function (u) { return u.mults[d]; }));
+            var via = c.moves.filter(function (u) { return u.mults[d] === best; }).map(function (u) { return u.name; }).join(', ');
+            var chip = typeChip(d); chip.setAttribute('data-type', D.types[d]);
+            var item = h('span', { class: 'covi', title: 'Lewat ' + via }, chip);
+            if (g[0] !== 'neutral' && c.moves.length > 1) item.appendChild(h('span', { class: 'via small muted', text: via }));
+            return item;
+          });
+          wrap.appendChild(h('div', { class: 'covg ' + g[0], id: 'cov-' + g[0] },
+            h('div', { class: 'covh' }, h('b', { text: g[1] + ' (' + g[2] + ')' }), h('span', { class: 'chip ' + g[3], text: list.length + ' tipe' })),
+            h('div', { class: 'covt' }, items.length ? items : h('span', { class: 'none', text: 'Tidak ada.' }))));
+        });
+        body.appendChild(wrap);
+        // every move against every type
+        var head = h('tr', null, h('th', { scope: 'col', text: 'Lawan' }));
+        c.moves.forEach(function (u) { head.appendChild(h('th', { scope: 'col' }, h('span', { class: 'mn', text: u.name }), typeChip(u.type))); });
+        if (c.moves.length > 1) head.appendChild(h('th', { scope: 'col', text: 'Terbaik' }));
+        var tb = h('tbody');
+        for (var d = 0; d < c.ntypes; d++) {
+          var tr = h('tr', null, h('th', { scope: 'row' }, typeChip(d))), best = 0;
+          c.moves.forEach(function (u) { var x = u.mults[d]; if (x > best) best = x; tr.appendChild(h('td', { class: multClass(x), text: multText(x) })); });
+          if (c.moves.length > 1) tr.appendChild(h('td', { class: 'best ' + multClass(best), text: multText(best) }));
+          tb.appendChild(tr);
+        }
+        body.appendChild(h('details', { class: 'covdet', id: 'cov-detail' }, h('summary', { text: 'Rincian per move' }),
+          h('div', { class: 'tablewrap' }, h('table', { class: 'cmx' }, h('thead', null, head), tb))));
+      }
+      var notes = [];
+      var hp = c.moves.some(function (u) { return E.moveById[u.id].vtype; });
+      if (hp) notes.push('Hidden Power dihitung sebagai tipe ' + D.types[E.hiddenPowerType(m.dvs)] + ' (dari IV Pokémon ini; berubah kalau IV diubah).');
+      if (c.skipped.length) notes.push('Tidak dihitung: ' + c.skipped.map(function (x) { return x.name + (x.why === 'status' ? ' (status)' : ' (damage tetap)'); }).join(', ') + '.');
+      if (c.moves.length) notes.push('Hanya berdasarkan tipe move. Ability, item, dan STAB tidak diperhitungkan.');
+      notes.forEach(function (t, i) { body.appendChild(h('p', { class: 'small muted covnote', style: 'margin:' + (i ? '2' : '8') + 'px 0 0', text: t })); });
+    }
+    update();
+    return { el: sec, update: update };
+  }
+
   // ------------------------------------------------------------------ moves
   function srcBadge(s) {
     if (s.t === 'lvl') return h('span', { class: 'src lvl', text: 'Lv ' + s.lv });
@@ -681,7 +867,7 @@
     if (fl.length) box.appendChild(h('div', { class: 'fl' }, fl));
     return box;
   }
-  function buildMoves(m, base, touch, relist) {
+  function buildMoves(m, base, touch, relist, refs) {
     var sec = h('section', { class: 'sect' });
     var legal = E.learnable(m.species, m.form);
     sec.appendChild(h('div', { class: 'row', style: 'justify-content:space-between; margin-bottom:6px' }, h('h3', { text: 'Move' }),
@@ -691,14 +877,23 @@
           m.moves = d; m.ppUps = [0, 0, 0, 0]; m.pp = null; touch(); rebuildEditor();
         } }, 'Moveset level-up'),
         h('button', { class: 'btn sm ghost', type: 'button', onclick: function () { m.moves = [0, 0, 0, 0]; m.ppUps = [0, 0, 0, 0]; m.pp = null; touch(); rebuildEditor(); } }, 'Kosongkan'))));
-    var illegal = 0;
+    var illegal = 0, metas = [];
+    /** type chip + category + power/accuracy/PP of a chosen move; Hidden Power's type comes from the IVs, the category from the PSS option */
+    function fillMeta(meta, id, i) {
+      var mv = E.moveById[id]; meta.textContent = '';
+      meta.appendChild(typeChip(E.moveType(mv, m)));
+      meta.appendChild(h('span', { class: 'small muted', text: CAT_SHORT[E.moveCategory(mv, S.opts, m)] + ' · Pwr ' + (mv.power || '—') + ' · Acc ' + (mv.acc && mv.acc < 255 ? mv.acc : '—') }));
+      meta.appendChild(h('span', { class: 'small muted', text: 'PP ' + E.maxPP(id, m.ppUps[i]) }));
+      if (mv.vtype) meta.appendChild(h('span', { class: 'small muted', text: 'tipe dari IV' }));
+    }
+    if (refs) refs.refreshMoves = function () { metas.forEach(function (x) { fillMeta(x[0], x[1], x[2]); }); };
     for (var i = 0; i < 4; i++) (function (i) {
       var id = m.moves[i], mv = id ? E.moveById[id] : null;
       var btn = h('button', { class: 'mbtn' + (mv ? '' : ' empty'), type: 'button', id: 'f-move-' + i, 'aria-label': 'Move slot ' + (i + 1) + ': ' + (mv ? mv.name : 'kosong') + '. Ganti.',
         onclick: function () { openPicker(m, i, legal, function (nid) { m.moves[i] = nid; m.pp = null; touch(); rebuildEditor(); }); } },
         mv ? mv.name : '+ Pilih move');
-      var meta = mv ? h('span', { class: 'row', style: 'gap:6px' }, typeChip(mv.type), h('span', { class: 'small muted', text: CAT_SHORT[mv.cat] + ' · Pwr ' + (mv.power || '—') + ' · Acc ' + (mv.acc && mv.acc < 255 ? mv.acc : '—') }),
-        h('span', { class: 'small muted', text: 'PP ' + E.maxPP(id, m.ppUps[i]) })) : null;
+      var meta = mv ? h('span', { class: 'row mmeta', style: 'gap:6px', 'data-slot': String(i) }) : null;
+      if (meta) metas.push([meta, id, i]);
       var ups = selectInput('f-ppup-' + i, [[0, 'PP+0'], [1, 'PP+1'], [2, 'PP+2'], [3, 'PP+3']], m.ppUps[i], function (v) { m.ppUps[i] = +v; m.pp = null; touch(); rebuildEditor(); });
       ups.setAttribute('aria-label', 'PP Up slot ' + (i + 1)); if (!mv) ups.disabled = true;
       var clear = h('button', { class: 'btn sm ghost', type: 'button', 'aria-label': 'Kosongkan slot ' + (i + 1), disabled: !mv, onclick: function () {
@@ -713,6 +908,7 @@
       }
       sec.appendChild(h('div', { class: 'moveslot' }, h('span', { class: 'n', text: String(i + 1) }), h('div', { class: 'mname' }, btn, meta), h('div', { class: 'ctl' }, ups, clear), sub, mv ? moveDetail(mv) : null));
     })(i);
+    metas.forEach(function (x) { fillMeta(x[0], x[1], x[2]); });
     var nmoves = m.moves.filter(Boolean).length;
     if (!nmoves) sec.appendChild(h('p', { class: 'warnline', style: 'margin:6px 0 0', text: 'Pokémon tanpa move tidak bisa bertarung dengan benar. Pilih minimal satu.' }));
     return sec;
@@ -757,7 +953,7 @@
       var q = query.trim().toLowerCase();
       if (q) out = out.filter(function (id) {
         var mv = E.moveById[id];
-        return (mv.name + ' ' + D.types[mv.type] + ' ' + CAT_SHORT[mv.cat] + ' ' + (mv.desc || '') + ' ' + (mv.eff || '') + ' ' + (mv.flags || []).join(' ')).toLowerCase().indexOf(q) >= 0;
+        return (mv.name + ' ' + D.types[E.moveType(mv, m)] + ' ' + CAT_SHORT[E.moveCategory(mv, S.opts, m)] + ' ' + (mv.desc || '') + ' ' + (mv.eff || '') + ' ' + (mv.flags || []).join(' ')).toLowerCase().indexOf(q) >= 0;
       });
       out = out.slice();
       var byName = function (a, b) { return E.moveById[a].name.localeCompare(E.moveById[b].name); };
@@ -789,7 +985,7 @@
         else srcs.appendChild(h('span', { class: 'src', text: 'Tidak legal untuk spesies ini' }));
         var fl = flagChips(mv);
         var r = h('button', { class: 'mrow', type: 'button', disabled: taken },
-          h('div', { class: 't' }, h('b', { text: mv.name }), typeChip(mv.type), h('span', { class: 'small muted', text: CAT_SHORT[mv.cat] }), taken ? h('span', { class: 'chip', text: 'sudah di slot ' + (used + 1) }) : (used === slot ? h('span', { class: 'chip accent', text: 'dipakai' }) : null)),
+          h('div', { class: 't' }, h('b', { text: mv.name }), typeChip(E.moveType(mv, m)), h('span', { class: 'small muted', text: CAT_SHORT[E.moveCategory(mv, S.opts, m)] + (mv.vtype ? ' · tipe dari IV' : '') }), taken ? h('span', { class: 'chip', text: 'sudah di slot ' + (used + 1) }) : (used === slot ? h('span', { class: 'chip accent', text: 'dipakai' }) : null)),
           h('div', { class: 'st num', text: 'Pwr ' + (mv.power || '—') + ' · Acc ' + (mv.acc && mv.acc < 255 ? mv.acc : '—') + ' · PP ' + mv.pp }),
           h('div', { class: 'd', text: mv.desc || '' }),
           mv.eff ? h('div', { class: 'e' }, h('span', { class: 'lbl', text: 'Efek' }), h('span', { text: mv.eff })) : null,
@@ -917,9 +1113,7 @@
         h('dt', { text: 'Versi save' }), h('dd', { text: st.version + (st.version === st.expectedVersion ? ' (cocok)' : ' (diharapkan ' + st.expectedVersion + ')') + (S.conv && S.conv.ok ? ', dikonversi dari ' + S.conv.from : '') }),
         h('dt', { text: 'Checksum utama' }), h('dd', null, h('span', { class: 'chip ' + (st.mainOk ? 'good' : 'bad'), text: st.mainOk ? 'OK' : 'Tidak cocok' })),
         h('dt', { text: 'Checksum cadangan' }), h('dd', null, h('span', { class: 'chip ' + (st.backupOk ? 'good' : 'bad'), text: st.backupOk ? 'OK' : 'Tidak cocok' })),
-        h('dt', { text: 'Opsi: nature' }), h('dd', { text: o.natures ? 'Aktif' : 'Mati' }),
-        h('dt', { text: 'Opsi: EV' }), h('dd', { text: ['Mati', 'Klasik (maks 255 per stat)', 'Modern (252 per stat, total 510)'][o.evMode] || String(o.evMode) }),
-        h('dt', { text: 'Opsi: IV sempurna' }), h('dd', { text: o.perfectIVs ? 'Aktif' : 'Mati' }),
+        h('dt', { text: 'Opsi gameplay' }), h('dd', { id: 'info-opts', text: optSummary(o) }),
         h('dt', { text: 'Pokémon' }), h('dd', { text: S.party.length + ' di party, ' + boxMonCount() + ' di PC' })));
     var b64 = h('textarea', { class: 'b64', id: 'b64', readonly: true, 'aria-label': 'Save dalam base64' });
     var p2 = h('div', { class: 'panel' }, h('header', null, h('h3', { text: 'Cara pakai' })),
@@ -968,7 +1162,7 @@
 
   // ------------------------------------------------------------------ boot
   function boot(data, migrateData) {
-    D = data; E = window.PCSaveEditor.create(D); K = D.consts; L = D.layout;
+    D = data; E = window.PCSaveEditor.create(D); K = D.consts; L = D.layout; buildOptDefs();
     M = window.PCSaveMigrate.create(migrateData);
     $('#file').addEventListener('change', function (e) { var f = e.target.files && e.target.files[0]; if (f) readFile(f); e.target.value = ''; });
     $('#btn-export').addEventListener('click', doExport);

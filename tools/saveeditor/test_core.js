@@ -339,4 +339,115 @@ t('demo save is a valid save with party, boxes and bag', function () {
   assert(s.getParty().every(function (m) { return m.moves[0] !== 0; }));
 });
 
+// ---- new-game options, type chart, move coverage ----------------------------------------
+function mid(name) { return D.moves.filter(function (m) { return m.name === name; })[0].id; }
+function tid(name) { return D.types.indexOf(name); }
+
+t('new-game options: decode/encode round trip, unknown bits survive, exp priority, EV mode clamped', function () {
+  var d = E.defaultOptions;
+  assert.deepStrictEqual(D.defaultOptions, [135, 26]);                // DefaultOptions in the ROM
+  assert.strictEqual(d.natures && d.abilities && d.pss && d.colorVary, true);
+  assert.strictEqual(d.perfectIVs || d.tradedObey || d.affection, false);
+  assert.strictEqual(d.evMode, K.EVS_OPT_MODERN); assert.strictEqual(d.rtc, true); assert.strictEqual(d.evolveInBattle, true);
+  assert.strictEqual(d.exp, 'old'); assert.strictEqual(d.resetPrompt, false);
+  for (var o1 = 0; o1 < 256; o1 += 5) for (var o2 = 0; o2 < 256; o2 += 3) {
+    var o = E.decodeOptions(o1, o2), enc = E.encodeOptions(o, o1, o2);
+    // exp 'none' wins over 'scaled' (both bits can be set), which is the one value that does not round-trip bit for bit
+    var again = E.decodeOptions(enc[0], enc[1]);
+    ['natures', 'abilities', 'colorVary', 'perfectIVs', 'tradedObey', 'affection', 'pss', 'rtc', 'evolveInBattle', 'resetPrompt', 'exp'].forEach(function (k) { assert.strictEqual(again[k], o[k], k); });
+    // EV mode 3 does not exist in the game; writing it back clamps it to "modern"
+    assert.strictEqual(again.evMode, Math.min(o.evMode, K.EVS_OPT_MODERN));
+    if (!((o1 >> K.SCALED_EXP_OPT) & 1 && (o2 >> K.NO_EXP_OPT) & 1) && o.evMode <= K.EVS_OPT_MODERN) assert.deepStrictEqual(enc, [o1, o2]);
+  }
+  var x = E.decodeOptions(0, 0); x.perfectIVs = true; x.exp = 'new'; x.evMode = 9;
+  var e = E.encodeOptions(x, 0x00, 0x60);                              // 0x60: two bits that are not options we know
+  assert.strictEqual(e[0], (1 << K.PERFECT_IVS_OPT) | (1 << K.SCALED_EXP_OPT));
+  assert.strictEqual(e[1], 0x60 | K.EVS_OPT_MODERN);
+  x.exp = 'none'; e = E.encodeOptions(x, e[0], e[1]);
+  assert.strictEqual((e[0] >> K.SCALED_EXP_OPT) & 1, 0); assert.strictEqual((e[1] >> K.NO_EXP_OPT) & 1, 1);
+});
+
+t('setOptions writes both copies, touches only the option bytes and keeps checksums valid', function () {
+  var s = new E.Save(E.demoSave()), before = Array.prototype.slice.call(s.b);
+  var o = s.options();
+  o.perfectIVs = true; o.natures = false; o.evMode = K.EVS_OPT_CLASSIC; o.exp = 'none'; o.resetPrompt = true;
+  s.setOptions(o); s.finalize();
+  var changed = [];
+  for (var i = 0; i < before.length; i++) if (before[i] !== s.b[i]) changed.push(i);
+  var d1 = L.wInitialOptions - L.wOptions, d2 = L.wInitialOptions2 - L.wOptions;
+  var allowed = [L.sOptions + d1, L.sOptions + d2, L.sBackupOptions + d1, L.sBackupOptions + d2];
+  changed.forEach(function (i) { assert(allowed.indexOf(i) >= 0, 'unexpected change at ' + i); });
+  assert(changed.length >= 2);
+  var back = new E.Save(Uint8Array.from(s.b)), st = back.status(), r = back.options();
+  assert(st.mainOk && st.backupOk);
+  assert.strictEqual(r.perfectIVs, true); assert.strictEqual(r.natures, false); assert.strictEqual(r.evMode, K.EVS_OPT_CLASSIC);
+  assert.strictEqual(r.exp, 'none'); assert.strictEqual(r.resetPrompt, true); assert.strictEqual(r.abilities, o.abilities);
+  [L.sOptions, L.sBackupOptions].forEach(function (base) {                // the copy the game falls back to says the same
+    assert.deepStrictEqual([s.b[base + d1], s.b[base + d2]], [s.b[L.sOptions + d1], s.b[L.sOptions + d2]]);
+  });
+  var s2 = new E.Save(E.demoSave()); s2.finalize();                       // nothing set: identical to a plain finalize
+  assert.deepStrictEqual(Array.from(new E.Save(E.demoSave()).finalize()), Array.from(s2.b));
+});
+
+t('type chart comes from the ROM: classic matchups and the Fairy additions', function () {
+  var T = E.typeMult;
+  assert.strictEqual(D.typeChart.length, 120);                  // the table + Ground vs Flying (decided by being airborne in the game)
+  assert.strictEqual(T(tid('Fire'), tid('Grass')), 2); assert.strictEqual(T(tid('Fire'), tid('Water')), 0.5);
+  assert.strictEqual(T(tid('Electric'), tid('Ground')), 0); assert.strictEqual(T(tid('Normal'), tid('Ghost')), 0);
+  assert.strictEqual(T(tid('Ground'), tid('Flying')), 0); assert.strictEqual(T(tid('Normal'), tid('Normal')), 1);
+  assert.strictEqual(T(tid('Fairy'), tid('Dragon')), 2); assert.strictEqual(T(tid('Dragon'), tid('Fairy')), 0);
+  assert.strictEqual(T(tid('Steel'), tid('Fairy')), 2); assert.strictEqual(T(tid('Poison'), tid('Steel')), 0);
+  assert.strictEqual(E.NTYPES, 18);
+});
+
+t('Hidden Power type from the IV low bits (GetHiddenPowerType)', function () {
+  assert.strictEqual(E.hiddenPowerType([15, 15, 15, 15, 15, 15]), tid('Fairy'));   // all six bits set
+  assert.strictEqual(E.hiddenPowerType([0, 0, 0, 0, 0, 0]), tid('Fighting'));
+  assert.strictEqual(E.hiddenPowerType([1, 0, 0, 0, 0, 0]), tid('Fighting'));       // HP bit is below the divide-by-4
+  assert.strictEqual(E.hiddenPowerType([0, 0, 1, 0, 0, 0]), tid('Flying'));         // bit 2 -> index 1 -> +1
+  var hp = D.moves.filter(function (x) { return x.vtype; });
+  assert.deepStrictEqual(hp.map(function (x) { return x.name; }), ['Hidden Power']);
+  var m = { dvs: [0, 0, 0, 0, 0, 0] };
+  assert.strictEqual(E.moveType(hp[0], m), tid('Fighting'));
+  m.dvs = [15, 15, 15, 15, 15, 15]; assert.strictEqual(E.moveType(hp[0], m), tid('Fairy'));
+  assert.strictEqual(E.moveType(D.moves[0], m), D.moves[0].type);
+});
+
+t('move category: the Physical/Special split option, otherwise decided by the type', function () {
+  var fl = E.moveById[mid('Flamethrower')], eq = E.moveById[mid('Earthquake')], sb = E.moveById[mid('Shadow Ball')], ts = E.moveById[mid('Toxic')];
+  assert.strictEqual(E.moveCategory(fl, { pss: true }), 1); assert.strictEqual(E.moveCategory(sb, { pss: true }), 1);
+  assert.strictEqual(E.moveCategory(fl, { pss: false }), 1);                          // Fire >= SPECIAL_TYPES
+  assert.strictEqual(E.moveCategory(eq, { pss: false }), 0);
+  assert.strictEqual(E.moveCategory(sb, { pss: false }), 0);                          // Ghost is a physical type without the split
+  assert.strictEqual(E.moveCategory(ts, { pss: false }), 2);                          // status stays status
+  var hpm = E.moveById[mid('Hidden Power')];
+  assert.strictEqual(E.moveCategory(hpm, { pss: false }, { dvs: [0, 0, 0, 0, 0, 0] }), 0);   // Fighting -> physical
+  assert.strictEqual(E.moveCategory(hpm, { pss: false }, { dvs: [15, 15, 15, 15, 15, 15] }), 1); // Fairy -> special
+});
+
+t('coverage groups the best move per defending type and skips status and fixed-damage moves', function () {
+  var m = mkMon(PIKACHU, 0, 50);
+  m.moves = [mid('Flamethrower'), mid('Earthquake'), mid('Toxic'), mid('Seismic Toss')];
+  var c = E.coverage(m), name = function (i) { return D.types[i]; };
+  assert.deepStrictEqual(c.moves.map(function (u) { return u.name; }), ['Flamethrower', 'Earthquake']);
+  assert.deepStrictEqual(c.skipped.map(function (u) { return u.name + ':' + u.why; }), ['Toxic:status', 'Seismic Toss:fixed']);
+  var sup = c.groups['super'].map(name).sort();
+  assert.deepStrictEqual(sup, ['Bug', 'Electric', 'Fire', 'Grass', 'Ice', 'Poison', 'Rock', 'Steel'].sort());
+  assert.strictEqual(c.groups.neutral.concat(c.groups.resisted, c.groups.immune, c.groups['super']).length, 18);
+  assert(c.groups.resisted.indexOf(tid('Dragon')) >= 0 || c.groups.neutral.indexOf(tid('Dragon')) >= 0);
+  // best-of: Water is resisted by Fire but Earthquake hits it for 1x
+  assert.strictEqual(c.groups.neutral.indexOf(tid('Water')) >= 0, true);
+  // a single Ground move: Flying is immune
+  m.moves = [mid('Earthquake'), 0, 0, 0]; c = E.coverage(m);
+  assert.deepStrictEqual(c.groups.immune.map(name), ['Flying']);
+  assert.deepStrictEqual(c.moves[0].mults.length, 18);
+  m.moves = [mid('Toxic'), 0, 0, 0]; c = E.coverage(m);
+  assert.strictEqual(c.moves.length, 0); assert.strictEqual(c.groups['super'].length, 0);
+  // Hidden Power follows the IVs
+  m.moves = [mid('Hidden Power'), 0, 0, 0]; m.dvs = [0, 0, 0, 0, 0, 0];
+  assert.strictEqual(E.coverage(m).moves[0].type, tid('Fighting'));
+  m.dvs = [15, 15, 15, 15, 15, 15];
+  assert.strictEqual(E.coverage(m).moves[0].type, tid('Fairy'));
+});
+
 console.log('\n' + pass + ' tests passed');

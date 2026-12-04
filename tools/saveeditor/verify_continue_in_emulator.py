@@ -10,7 +10,7 @@ For every --save the script boots the built ROM headless in PyBoy, goes through 
 
     pip install pyboy pillow
     python3 tools/saveeditor/verify_continue_in_emulator.py --rom polishedcrystal-3.2.3.gbc \
-        --save old-v10.sav --save converted-v11.sav [--shots DIR]
+        --save old-v10.sav --save converted-v11.sav [--shots DIR] [--expect-options 135,26]
 
 --shots writes a screenshot after each step. Saves that still carry the "choose your initial options" flag
 (set by older patch chains) wait on that prompt; pass --clear-initial-options to clear the flag in the
@@ -86,6 +86,7 @@ def run(rom, sym, sav_bytes, shots, label, clear_opts):
         "game_ver": (mem("wStringBuffer1") << 8) | mem("wStringBuffer1", 1),
         "save_ver": (mem("wStringBuffer2") << 8) | mem("wStringBuffer2", 1),
         "options_prompt": False,
+        "opts": (mem("wInitialOptions"), mem("wInitialOptions2")),
     }
     pb.stop(save=False)
     return result
@@ -97,11 +98,15 @@ def main():
     ap.add_argument("--save", action="append", required=True)
     ap.add_argument("--shots")
     ap.add_argument("--clear-initial-options", action="store_true")
+    ap.add_argument("--expect-options", metavar="A,B",
+                    help="wInitialOptions,wInitialOptions2 (decimal or 0x..) that the game must have loaded after Continue; "
+                         "checks that the options written by the editor are really the ones the game uses")
     a = ap.parse_args()
     sym = load_sym(os.path.splitext(a.rom)[0] + ".sym")
     if a.shots:
         os.makedirs(a.shots, exist_ok=True)
     bad = 0
+    expect = [int(x, 0) for x in a.expect_options.split(",")] if a.expect_options else None
     for path in a.save:
         label = os.path.splitext(os.path.basename(path))[0]
         r = run(a.rom, sym, open(path, "rb").read(), a.shots, label, a.clear_initial_options)
@@ -114,6 +119,10 @@ def main():
             print("%s: OK. Continue memuat map %d:%d di (%d,%d); flag 'muat ulang map' %s (wStatusFlags3=%#04x)"
                   % (label, r["map"][0], r["map"][1], r["xy"][0], r["xy"][1], "sudah dipakai ROM" if consumed else "MASIH menyala", r["flags3"]))
             if not consumed:
+                bad += 1
+            print("    opsi awal di WRAM: wInitialOptions=%#04x wInitialOptions2=%#04x" % r["opts"])
+            if expect and list(r["opts"]) != expect:
+                print("    TIDAK COCOK dengan yang diharapkan (%#04x, %#04x)" % tuple(expect))
                 bad += 1
     sys.exit(1 if bad else 0)
 

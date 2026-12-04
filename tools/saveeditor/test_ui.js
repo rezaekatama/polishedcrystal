@@ -134,6 +134,12 @@ function id(name, list) { return list.filter(function (x) { return x.name === na
   var bytes = new Uint8Array(fs.readFileSync(out));
   var s = new E.Save(bytes), st = s.status();
   check('checksums valid in the exported file', st.mainOk && st.backupOk);
+  (function () {
+    var orig = new Uint8Array(E.demoSave()), d1 = D.layout.wInitialOptions - D.layout.wOptions, d2 = D.layout.wInitialOptions2 - D.layout.wOptions;
+    check('options untouched in the UI -> option bytes of both copies unchanged in the export', [D.layout.sOptions, D.layout.sBackupOptions].every(function (b) {
+      return bytes[b + d1] === orig[b + d1] && bytes[b + d2] === orig[b + d2];
+    }));
+  })();
   var party = s.getParty();
   check('party has 4 mons', party.length === 4, String(party.length));
   var m = party[0];
@@ -208,6 +214,159 @@ function id(name, list) { return list.filter(function (x) { return x.name === na
   await page.waitForSelector('.slot');
   check('a v11 save opens without any conversion notice', (await page.locator('#conv-banner').count()) === 0);
   check('no page errors during the converter flow', errors.length === 0, errors.join(' | '));
+
+  // ---- type coverage and the new-game options panel, on a fresh load of the demo save
+  var p2 = await browser.newPage({ viewport: { width: 1280, height: 1000 }, acceptDownloads: true });
+  var errors2 = [];
+  p2.on('pageerror', function (e) { errors2.push(e.message); });
+  p2.on('console', function (m) { if (m.type() === 'error') errors2.push(m.text()); });
+  await p2.goto('file://' + path.join(__dirname, 'saveeditor.html'));
+  await p2.waitForSelector('.slot');
+  await p2.locator('.slot:not(.empty)').first().click();
+  await p2.waitForSelector('#coverage');
+  async function pageMon() {
+    var moves = [], dvs = [];
+    for (var i = 0; i < 4; i++) {
+      var n = (await p2.textContent('#f-move-' + i)).trim();
+      var mv = D.moves.filter(function (x) { return x.name === n; })[0];
+      moves.push(mv ? mv.id : 0);
+    }
+    for (var j = 0; j < 6; j++) dvs.push(+(await p2.inputValue('#f-iv-' + j)));
+    return { moves: moves, dvs: dvs };
+  }
+  async function shownGroups() {
+    var out = {};
+    for (var g of ['super', 'neutral', 'resisted', 'immune']) {
+      var loc = p2.locator('#cov-' + g + ' .covt .type');
+      out[g] = (await loc.count()) ? (await loc.allTextContents()).map(function (t) { return D.types.indexOf(t); }) : [];
+    }
+    return out;
+  }
+  async function coverageMatches() {
+    var shown = JSON.stringify(await shownGroups()), exp = JSON.stringify(E.coverage(await pageMon()).groups);
+    return shown === exp ? true : shown + ' vs ' + exp;
+  }
+  async function slotType(i) { return (await p2.locator('.moveslot').nth(i).locator('.mmeta .type').textContent()); }
+  async function slotCat(i) { return (await p2.locator('.moveslot').nth(i).locator('.mmeta').textContent()); }
+
+  check('type coverage sits right after the Move section', await p2.evaluate(function () {
+    return document.querySelector('#f-move-0').closest('section').nextElementSibling === document.querySelector('#coverage');
+  }));
+  check('coverage lists super effective / neutral / not very effective groups', (await p2.locator('#cov-super').count()) === 1 && (await p2.locator('#cov-neutral').count()) === 1 && (await p2.locator('#cov-resisted').count()) === 1);
+  check('coverage groups match the core calculation for the party mon', (await coverageMatches()) === true, String(await coverageMatches()));
+  check('per-move table is there, one column per attacking move', (await p2.locator('#cov-detail table.cmx thead th').count()) === 1 + 4 + 1 && (await p2.locator('#cov-detail tbody tr').count()) === 18);
+  var covText = await p2.textContent('#coverage');
+  check('coverage says it ignores ability, item and STAB', /Ability, item, dan STAB tidak diperhitungkan/.test(covText));
+
+  // Hidden Power: type from the IVs, shown on the slot and in the coverage; changes live while editing an IV
+  await p2.click('#f-move-3'); await p2.waitForSelector('#picker');
+  await p2.click('#picker .fchip:has-text("Semua move")');
+  await p2.click('#picker .mrow:has(b:text-is("Hidden Power"))');
+  check('Hidden Power with all IVs 15 is Fairy, marked as IV-derived', (await slotType(3)) === 'Fairy' && /tipe dari IV/.test(await slotCat(3)), await slotCat(3));
+  check('coverage follows the new moveset', (await coverageMatches()) === true, String(await coverageMatches()));
+  check('coverage notes which type Hidden Power was counted as', /Hidden Power dihitung sebagai tipe Fairy/.test(await p2.textContent('#coverage')));
+  await p2.fill('#f-iv-0', '14');                                  // HP IV even -> bit 0 clear -> (62 >> 2) + 1 = Dark
+  check('editing one IV re-types Hidden Power live', (await slotType(3)) === 'Dark', await slotType(3));
+  check('coverage updates live with the IV', (await coverageMatches()) === true && /tipe Dark/.test(await p2.textContent('#coverage')), String(await coverageMatches()));
+  await p2.click('button:has-text("Semua 0")');
+  check('IVs all 0 -> Hidden Power Fighting', (await slotType(3)) === 'Fighting', await slotType(3));
+  check('coverage matches again after resetting the IVs', (await coverageMatches()) === true, String(await coverageMatches()));
+  // status and fixed-damage moves are listed as skipped
+  await p2.click('#f-move-2'); await p2.waitForSelector('#picker');
+  await p2.click('#picker .fchip:has-text("Semua move")');
+  await p2.click('#picker .mrow:has(b:text-is("Toxic"))');
+  await p2.click('#f-move-1'); await p2.waitForSelector('#picker');
+  await p2.click('#picker .fchip:has-text("Semua move")');
+  await p2.click('#picker .mrow:has(b:text-is("Seismic Toss"))');
+  var notes = await p2.textContent('#coverage');
+  check('status and fixed-damage moves are reported as not counted', /Tidak dihitung: .*Seismic Toss \(damage tetap\).*Toxic \(status\)|Tidak dihitung: .*Toxic \(status\).*Seismic Toss \(damage tetap\)/.test(notes), notes.slice(-260));
+  check('coverage still matches after status/fixed moves were added', (await coverageMatches()) === true, String(await coverageMatches()));
+  await p2.click('section:has(#f-move-0) button:text-is("Kosongkan")');
+  check('no moves -> the coverage section says there is nothing to count', (await p2.locator('#cov-empty').count()) === 1 && (await p2.locator('#cov-super').count()) === 0);
+
+  // ---- options panel
+  var pos = await p2.evaluate(function () {
+    var o = document.querySelector('#opts'), l = document.querySelector('#layout');
+    return { above: !!(o.compareDocumentPosition(l) & Node.DOCUMENT_POSITION_FOLLOWING), open: o.open, text: o.querySelector('summary').textContent };
+  });
+  check('options panel is the first thing above the party list, collapsed, with a summary', pos.above && !pos.open && /Opsi gameplay/.test(pos.text) && /Nature/.test(pos.text) && /EV modern/.test(pos.text), JSON.stringify(pos));
+  var demoOpts = new E.Save(E.demoSave()).options();
+  await p2.click('#opts > summary');
+  check('panel opens and shows the save\'s own options', (await p2.isChecked('#opt-natures')) === demoOpts.natures && (await p2.isChecked('#opt-abilities')) === demoOpts.abilities &&
+    (await p2.isChecked('#opt-pss')) === demoOpts.pss && (await p2.isChecked('#opt-perfectIVs')) === demoOpts.perfectIVs && (await p2.getAttribute('#opt-evMode-' + demoOpts.evMode, 'aria-pressed')) === 'true');
+  var total = await p2.locator('#opts input[type=checkbox]').count();
+  check('all options of the New Game screen are there (9 switches, EV and Exp choices, Continue prompt)', total === 10 && (await p2.locator('#opts .seg button').count()) === 6, String(total));
+  check('panel is not marked as changed yet', await p2.isHidden('#opts-changed'));
+
+  // each option takes effect in the editor at once
+  check('Abilities off -> the ability box warns that it has no effect', (await p2.locator('#f-ability-off').count()) === 1);
+  await p2.check('#opt-abilities');
+  check('Abilities on -> warning gone', (await p2.locator('#f-ability-off').count()) === 0);
+  check('panel shows the change marker and the header the unsaved dot', await p2.isVisible('#opts-changed') && (await p2.locator('#btn-export .dirty-dot').count()) === 1);
+  check('nature arrows are shown with Natures on', (await p2.locator('.stats td.fin.up').count()) === 1 && (await p2.locator('.stats td.fin.dn').count()) === 1);
+  await p2.uncheck('#opt-natures');
+  check('Natures off -> no stat arrows', (await p2.locator('.stats td.fin.up, .stats td.fin.dn').count()) === 0);
+  await p2.check('#opt-natures');
+  async function hpStat() { return +(await p2.locator('.stats td.fin').first().textContent()).replace(/\D/g, ''); }
+  await p2.click('button:has-text("Semua 0")');
+  var hp0 = await hpStat();
+  await p2.check('#opt-perfectIVs');
+  var hpPerfect = await hpStat();
+  await p2.uncheck('#opt-perfectIVs'); await p2.click('button:has-text("Semua 15")');
+  var hp15 = await hpStat();
+  check('Perfect stats: IV 0 with the option on gives the same HP as real IV 15 (and more than IV 0)', hpPerfect === hp15 && hpPerfect > hp0, [hp0, hpPerfect, hp15].join('/'));
+  await p2.click('#opt-evMode-0');
+  check('EV gain off -> EV fields are disabled', await p2.isDisabled('#f-ev-1'));
+  await p2.click('#opt-evMode-1');
+  check('Classic EVs allow 255 per stat', (await p2.getAttribute('#f-ev-1', 'max')) === '255' && !(await p2.isDisabled('#f-ev-1')));
+  await p2.click('#opt-evMode-2');
+  check('Modern EVs allow 252 per stat', (await p2.getAttribute('#f-ev-1', 'max')) === '252');
+  check('the pressed choice is exposed (aria-pressed)', (await p2.getAttribute('#opt-evMode-2', 'aria-pressed')) === 'true' && (await p2.getAttribute('#opt-evMode-1', 'aria-pressed')) === 'false');
+  // without the split, the type decides: Hidden Power as a Fighting move is physical, with the split it is special
+  await p2.click('#f-move-0'); await p2.waitForSelector('#picker');
+  await p2.click('#picker .fchip:has-text("Semua move")');
+  await p2.click('#picker .mrow:has(b:text-is("Hidden Power"))');
+  await p2.click('button:has-text("Semua 0")');
+  await p2.uncheck('#opt-pss');
+  check('Split off: Fighting-type Hidden Power is Fisik', /Fisik/.test(await slotCat(0)), await slotCat(0));
+  await p2.check('#opt-pss');
+  check('Split on: Hidden Power uses its own category (Spesial)', /Spesial/.test(await slotCat(0)), await slotCat(0));
+
+  // Default / revert buttons
+  await p2.click('#opt-default');
+  var def = E.defaultOptions;
+  check('"Bawaan game baru" sets the New Game defaults', (await p2.isChecked('#opt-natures')) === def.natures && (await p2.isChecked('#opt-abilities')) === def.abilities && (await p2.isChecked('#opt-pss')) === def.pss &&
+    (await p2.isChecked('#opt-colorVary')) === def.colorVary && (await p2.isChecked('#opt-rtc')) === def.rtc && (await p2.isChecked('#opt-evolveInBattle')) === def.evolveInBattle &&
+    (await p2.getAttribute('#opt-evMode-' + def.evMode, 'aria-pressed')) === 'true' && (await p2.getAttribute('#opt-exp-' + def.exp, 'aria-pressed')) === 'true');
+  await p2.click('#opt-revert');
+  check('"Kembalikan ke isi save" restores what the save had, marker gone', (await p2.isChecked('#opt-abilities')) === demoOpts.abilities && (await p2.isChecked('#opt-pss')) === demoOpts.pss &&
+    (await p2.isChecked('#opt-rtc')) === demoOpts.rtc && (await p2.getAttribute('#opt-evMode-' + demoOpts.evMode, 'aria-pressed')) === 'true' && (await p2.isHidden('#opts-changed')));
+  check('the panel stays open and on top while switching tabs', await (async function () {
+    await p2.click('#tab-info');
+    var open = await p2.evaluate(function () { return document.querySelector('#opts').open; });
+    var summary = await p2.textContent('#info-opts');
+    await p2.click('#tab-party');
+    return open && /Aktif:/.test(summary);
+  })());
+
+  // set a mix, download, read it back
+  await p2.check('#opt-perfectIVs'); await p2.uncheck('#opt-natures'); await p2.check('#opt-tradedObey'); await p2.check('#opt-affection');
+  await p2.click('#opt-evMode-1'); await p2.click('#opt-exp-none'); await p2.check('#opt-resetPrompt'); await p2.uncheck('#opt-rtc');
+  check('summary line reflects the new choices', /IV sempurna/.test(await p2.textContent('#opts-sum')) && /EV klasik/.test(await p2.textContent('#opts-sum')) && /tanpa Exp/.test(await p2.textContent('#opts-sum')), await p2.textContent('#opts-sum'));
+  var dl3 = p2.waitForEvent('download');
+  await p2.click('#btn-export');
+  var d3 = await dl3, out3 = path.join(os.tmpdir(), 'uitest-options.sav');
+  await d3.saveAs(out3);
+  var ob = new Uint8Array(fs.readFileSync(out3)), os3 = new E.Save(ob), ost = os3.status(), oo = os3.options();
+  check('exported save: options as chosen', oo.perfectIVs && !oo.natures && oo.tradedObey && oo.affection && oo.evMode === K.EVS_OPT_CLASSIC && oo.exp === 'none' && oo.resetPrompt && !oo.rtc,
+    JSON.stringify(oo));
+  check('exported save: untouched options kept (abilities/pss/evolve/colour) and checksums valid', oo.abilities === demoOpts.abilities && oo.pss === demoOpts.pss && oo.evolveInBattle === demoOpts.evolveInBattle && oo.colorVary === demoOpts.colorVary && ost.mainOk && ost.backupOk);
+  var dd1 = D.layout.wInitialOptions - D.layout.wOptions, dd2 = D.layout.wInitialOptions2 - D.layout.wOptions;
+  check('exported save: the backup copy of the options matches the main copy', ob[D.layout.sBackupOptions + dd1] === ob[D.layout.sOptions + dd1] && ob[D.layout.sBackupOptions + dd2] === ob[D.layout.sOptions + dd2]);
+  check('after downloading the panel is no longer marked as changed', await p2.isHidden('#opts-changed'));
+  await p2.setInputFiles('#file', out3); await p2.waitForSelector('.slot');
+  check('re-opening that save shows the chosen options', (await p2.isChecked('#opt-perfectIVs')) && !(await p2.isChecked('#opt-natures')) && (await p2.getAttribute('#opt-exp-none', 'aria-pressed')) === 'true' && (await p2.isChecked('#opt-resetPrompt')));
+  check('no page errors in the coverage and options flow', errors2.length === 0, errors2.join(' | '));
 
   await browser.close();
   console.log(failures ? failures + ' check(s) failed' : 'all UI checks passed');

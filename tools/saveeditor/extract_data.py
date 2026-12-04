@@ -453,9 +453,34 @@ def main():
                 flags.append(label)
         if flags:
             mv["flags"] = flags
+        # coverage helpers: damage that ignores the type chart, and Hidden Power (type comes from the IVs)
+        if econst in ("EFFECT_STATIC_DAMAGE", "EFFECT_LEVEL_DAMAGE", "EFFECT_SUPER_FANG", "EFFECT_COUNTER"):
+            mv["fixed"] = 1
+        if econst == "EFFECT_HIDDEN_POWER":
+            mv["vtype"] = 1
 
     if missing_effects:
         print("WARNING: no Indonesian text in effect_text.py for: " + ", ".join(sorted(missing_effects)), file=sys.stderr)
+
+    # ---- type chart (TypeMatchups: attacker, defender, multiplier; $fe starts the Foresight-only rows) ----
+    mult = {C("NO_EFFECT"): 0, C("NOT_VERY_EFFECTIVE"): 0.5, C("SUPER_EFFECTIVE"): 2}
+    tc, o = [], off("TypeMatchups")
+    while rom[o] != 0xFF:
+        if rom[o] == 0xFE:
+            o += 1
+            continue
+        a, d, x = rom[o], rom[o + 1], rom[o + 2]
+        assert a < 18 and d < 18 and x in mult, (a, d, x)
+        tc.append([a, d, mult[x]])
+        o += 3
+    assert len(tc) > 100, len(tc)
+    assert [C("FIRE"), C("GRASS"), 2] in tc and [C("ELECTRIC"), C("GROUND"), 0] in tc, "type chart looks wrong"
+    # Ground -> Flying is commented out of the table ("checks airborne state instead", CheckAirborne in
+    # engine/battle/effect_commands.asm): a Flying-type defender is airborne, so a normal Ground move has no effect.
+    # Levitate, Air Balloon, Iron Ball, Ring Target and Gravity change that in battle; the editor models the base case.
+    assert [C("GROUND"), C("FLYING"), 0] not in tc and "GROUND,    FLYING,    NO_EFFECT -- checks airborne state instead" in open(
+        os.path.join(ROOT, "data/types/type_matchups.asm")).read(), "Ground vs Flying handling changed upstream"
+    tc.append([C("GROUND"), C("FLYING"), 0])
 
     # ---- TM/HM/tutors -----------------------------------------------------
     tmhm_moves = list(rom[off("TMHMMoves"): off("TMHMMoves") + NUM_TMHM])
@@ -589,6 +614,7 @@ def main():
         "sBackupChecksum": sram("sBackupChecksum"),
         "sNewBox1": sram("sNewBox1"), "sBackupNewBox1": sram("sBackupNewBox1"),
         "wPlayerData": wram("wPlayerData"), "wPokemonData": wram("wPokemonData"),
+        "sBackupOptions": sram("sBackupOptions"),
         "wOptions": wram("wOptions"), "wInitialOptions": wram("wInitialOptions"),
         "wInitialOptions2": wram("wInitialOptions2"),
         "wPlayerID": wram("wPlayerID"), "wPlayerName": wram("wPlayerName"),
@@ -605,6 +631,11 @@ def main():
     for name in ("1A", "1B", "1C", "2A", "2B", "2C"):
         layout["pokedb"][name] = sram("sBoxMons" + name)
 
+    # the options a new game starts with (DefaultOptions is laid out from wOptions3)
+    dflt = off("DefaultOptions")
+    default_options = [rom[dflt + wram("wInitialOptions") - wram("wOptions3")],
+                       rom[dflt + wram("wInitialOptions2") - wram("wOptions3")]]
+
     consts_out = {k: C(k) for k in (
         "NUM_SPECIES", "NUM_NATURES", "NUM_MOVES", "MAX_LEVEL", "MIN_LEVEL", "PARTY_LENGTH",
         "MONS_PER_BOX", "MONDB_ENTRIES_A", "MONDB_ENTRIES_B", "MONDB_ENTRIES_C", "NUM_BOXES",
@@ -614,7 +645,10 @@ def main():
         "BOX_NAME_LENGTH", "NUM_ABILITIES", "STAT_MIN_HP", "STAT_MIN_NORMAL", "EGG", "MODERN_EV_LIMIT",
         "MODERN_MAX_EV", "HYPER_LEVEL_REQ", "SAVE_CHECK_VALUE_1", "SAVE_CHECK_VALUE_1_OLD", "SAVE_CHECK_VALUE_2",
         "SAVE_VERSION", "BASE_HAPPINESS", "MAX_RETURN_HAPPINESS", "MAX_MONEY",
-        "PP_UP_MASK", "PP_MASK", "POKERUS_CURED")}
+        "PP_UP_MASK", "PP_MASK", "POKERUS_CURED", "SPECIAL_TYPES", "FAIRY",
+        "NATURES_OPT", "ABILITIES_OPT", "COLOR_VARY_OPT", "PERFECT_IVS_OPT", "TRADED_AS_OT_OPT", "AFFECTION_OPT",
+        "SCALED_EXP_OPT", "PSS_OPT", "NO_EXP_OPT", "RTC_OPT", "EVOLVE_IN_BATTLE_OPT", "RESET_INIT_OPTS", "EV_OPTMASK",
+        "EVS_OPT_DISABLED", "EVS_OPT_CLASSIC", "EVS_OPT_MODERN", "NO_RTC_SPEEDUP")}
 
     # full char table for names (both directions are built client side)
     chars = {}
@@ -628,7 +662,7 @@ def main():
         "layout": layout,
         "species": species_out,
         "variants": [[s, f] for s, f in variants],
-        "types": types, "categories": cats,
+        "types": types, "categories": cats, "typeChart": tc, "defaultOptions": default_options,
         "moves": moves_out[1:],
         "tmhm": tmhm_out,
         "items": items_out,
