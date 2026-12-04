@@ -404,11 +404,18 @@
       return s;
     };
     P.storedChecksum = function (copy) { return this.b[copy.sum] | (this.b[copy.sum + 1] << 8); };
+    /** The save version is stored big endian (SaveCurrentVersion writes HIGH, then LOW): v10 = 00 0A, v11 = 00 0B. */
+    function versionOf(b) { return (b[L.sSaveVersion] << 8) | b[L.sSaveVersion + 1]; }
+    // Continue accepts either copy's marker pair; the first marker was 99 before save version 7 (constants/misc_constants.asm).
+    function markerPairOk(b, at1, at2) {
+      return (b[at1] === K.SAVE_CHECK_VALUE_1 || b[at1] === K.SAVE_CHECK_VALUE_1_OLD) && b[at2] === K.SAVE_CHECK_VALUE_2;
+    }
+    P.setVersion = function (v) { this.b[L.sSaveVersion] = v >> 8; this.b[L.sSaveVersion + 1] = v & 0xff; };
     P.status = function () {
       var self = this, b = this.b;
       return {
-        checkValues: b[L.sCheckValue1] === K.SAVE_CHECK_VALUE_1 && b[L.sCheckValue2] === K.SAVE_CHECK_VALUE_2,
-        version: b[L.sSaveVersion] | (b[L.sSaveVersion + 1] << 8),
+        checkValues: markerPairOk(b, L.sCheckValue1, L.sCheckValue2) || markerPairOk(b, L.sBackupCheckValue1, L.sBackupCheckValue2),
+        version: versionOf(b),
         expectedVersion: K.SAVE_VERSION,
         mainOk: this.checksumOf(this.copies[0]) === this.storedChecksum(this.copies[0]),
         backupOk: this.checksumOf(this.copies[1]) === this.storedChecksum(this.copies[1]),
@@ -638,7 +645,7 @@
     function demoSave() {
       var b = new Uint8Array(L.saveSize);
       b[L.sCheckValue1] = K.SAVE_CHECK_VALUE_1; b[L.sCheckValue2] = K.SAVE_CHECK_VALUE_2;
-      b[L.sSaveVersion] = K.SAVE_VERSION;
+      b[L.sSaveVersion] = K.SAVE_VERSION >> 8; b[L.sSaveVersion + 1] = K.SAVE_VERSION & 0xff;
       b[L.sOptions + (L.wInitialOptions - L.wOptions)] = 1;   // natures on
       b[L.sOptions + (L.wInitialOptions2 - L.wOptions)] = 2;  // modern EVs
       var s = new Save(b);
@@ -684,7 +691,7 @@
     }
 
     return {
-      crc32: crc32, zipStore: zipStore, demoSave: demoSave,
+      crc32: crc32, zipStore: zipStore, demoSave: demoSave, versionOf: versionOf,
       D: D, K: K, L: L, STATS: STATS, POCKETS: POCKETS,
       Save: Save, speciesById: speciesById, moveById: moveById, itemById: itemById, keyById: keyById,
       bytesToStr: bytesToStr, strToBytes: strToBytes, validNameChars: validNameChars,

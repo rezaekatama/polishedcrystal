@@ -142,6 +142,12 @@ main { padding-top: 16px; }
 .banner.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
 .banner.bad { background: var(--bad-soft); border-color: transparent; color: var(--bad); }
 .banner.info { background: var(--accent-soft); border-color: transparent; color: var(--fg); }
+.banner.good { background: var(--good-soft); border-color: transparent; color: var(--fg); }
+.banner b { font-weight: 650; }
+.banner .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.banner a { color: inherit; text-decoration: underline; }
+.convlog { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: 14px; }
+.convlog .w { color: var(--warn); }
 
 /* slot list */
 .slots { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
@@ -270,5 +276,7 @@ textarea.b64 { font-family: var(--font-mono); font-size: 11px; min-height: 120px
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 </div>
 <script type="application/json" id="pc-data">/*__DATA__*/</script>
+<script type="application/json" id="pc-migrate">/*__MIGRATE_DATA__*/</script>
 <script>/*__CORE__*/</script>
+<script>/*__MIGRATE__*/</script>
 <script>/*__APP__*/</script>

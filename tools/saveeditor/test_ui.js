@@ -138,6 +138,52 @@ function id(name, list) { return list.filter(function (x) { return x.name === na
   check('re-importing shows 4 party cards', (await page.locator('.slot:not(.empty)').count()) === 4);
   check('no page errors', errors.length === 0, errors.join(' | '));
 
+  // ---- v10 -> v11 auto converter (the game refuses a v10 save: "Game version 00011 / Save version 00010")
+  var MD = JSON.parse(fs.readFileSync(path.join(__dirname, 'migrate_data.json'), 'utf8'));
+  var I = require('./migrate.js').create(MD)._internals, SHIFT = D.layout.sBackupGameData - D.layout.sGameData;
+  function v10File(name, mutate) {
+    var b = new Uint8Array(E.demoSave());
+    b[D.layout.sSaveVersion] = 0; b[D.layout.sSaveVersion + 1] = 10;
+    [0, SHIFT].forEach(function (d) { b[I.mapd('wMapGroup') + d] = 20; b[I.mapd('wMapNumber') + d] = 1; });
+    if (mutate) mutate(b);
+    b = new E.Save(b).finalize();   // Save copies its input; finalize() returns the signed copy
+    var f = path.join(os.tmpdir(), name); fs.writeFileSync(f, Buffer.from(b)); return f;
+  }
+  var f10 = v10File('uitest-v10.sav', function (b) { [0, SHIFT].forEach(function (d) { var o = I.pokemon('wPartyMon1') + d + 48 * 1; b[o] = 24; b[o + 21] = 3; }); });
+  await page.setInputFiles('#file', f10);
+  await page.waitForSelector('#conv-banner.good');
+  var bannerText = await page.textContent('#conv-banner');
+  check('v10 save is converted on load, with a clear notice', /dikonversi otomatis ke v11/.test(bannerText) && /keluar dari Pok/.test(bannerText), bannerText);
+  check('the conversion counts as an unsaved change', (await page.locator('#btn-export .dirty-dot').count()) === 1);
+  check('party still shows the 3 Pokémon after conversion', (await page.locator('.slot:not(.empty)').count()) === 3);
+  await page.click('#conv-details');
+  await page.waitForSelector('#conv-panel');
+  var panel = await page.textContent('#conv-panel');
+  check('info tab lists the conversion steps and the Arbok shift', /Konversi v10/.test(panel) && /Arbok/.test(panel), panel.slice(0, 200));
+  var dl2 = page.waitForEvent('download');
+  await page.click('#btn-export');
+  var d2 = await dl2, out2 = path.join(os.tmpdir(), 'uitest-v11.sav');
+  await d2.saveAs(out2);
+  check('converted download is named *-v11.sav', /-v11\.sav$/.test(d2.suggestedFilename()), d2.suggestedFilename());
+  var conv = new Uint8Array(fs.readFileSync(out2)), cs = new E.Save(conv), cst = cs.status();
+  check('exported save is version 11 (00 0B) with valid checksums', conv[D.layout.sSaveVersion] === 0 && conv[D.layout.sSaveVersion + 1] === 11 && cst.mainOk && cst.backupOk && cst.version === 11);
+  check('exported save: Arbok form 3 became 4 and the map rebuild flag is set', conv[I.pokemon('wPartyMon1') + 48 + 21] === 4 && (conv[I.player('wStatusFlags3')] & 2) !== 0);
+  await page.click('#tab-info').catch(function () {});
+  await page.click('#conv-undo').catch(async function () { await page.click('#tab-party'); await page.click('#conv-undo'); });
+  await page.waitForSelector('.banner.warn');
+  check('"use the original" loads the unconverted v10 save', /Versi save 10/.test(await page.textContent('#main')));
+  // a save that cannot be converted explains why
+  await page.setInputFiles('#file', v10File('uitest-outside.sav', function (b) { b[I.mapd('wMapNumber')] = 5; }));
+  await page.waitForSelector('#conv-banner.bad');
+  check('not upstairs in a Pokémon Center -> clear refusal', /lantai 2 Pok/.test(await page.textContent('#conv-banner')));
+  await page.setInputFiles('#file', v10File('uitest-v9.sav', function (b) { b[D.layout.sSaveVersion + 1] = 9; }));
+  await page.waitForSelector('#conv-banner.bad');
+  check('older save versions point to the official patcher', /versi 9/.test(await page.textContent('#conv-banner')) && /polished-save-patcher/.test(await page.textContent('#conv-banner')));
+  await page.setInputFiles('#file', out2);
+  await page.waitForSelector('.slot');
+  check('a v11 save opens without any conversion notice', (await page.locator('#conv-banner').count()) === 0);
+  check('no page errors during the converter flow', errors.length === 0, errors.join(' | '));
+
   await browser.close();
   console.log(failures ? failures + ' check(s) failed' : 'all UI checks passed');
   process.exit(failures ? 1 : 0);

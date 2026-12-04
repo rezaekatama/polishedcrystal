@@ -12,7 +12,7 @@ function t(name, fn) { fn(); pass++; console.log('ok  ' + name); }
 function blankSave() {
   var b = new Uint8Array(0x8000);
   b[L.sCheckValue1] = K.SAVE_CHECK_VALUE_1; b[L.sCheckValue2] = K.SAVE_CHECK_VALUE_2;
-  b[L.sSaveVersion] = K.SAVE_VERSION & 255; b[L.sSaveVersion + 1] = K.SAVE_VERSION >> 8;
+  b[L.sSaveVersion] = K.SAVE_VERSION >> 8; b[L.sSaveVersion + 1] = K.SAVE_VERSION & 255; // big endian, like SaveCurrentVersion
   var s = new E.Save(b);
   // empty lists like _ResetWRAM_InitList: count 0, first slot -1
   s.copies.forEach(function (c) {

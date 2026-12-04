@@ -15,7 +15,7 @@ function pick(a) { return a[ri(a.length)]; }
 
 var b = new Uint8Array(0x8000);
 b[L.sCheckValue1] = K.SAVE_CHECK_VALUE_1; b[L.sCheckValue2] = K.SAVE_CHECK_VALUE_2;
-b[L.sSaveVersion] = K.SAVE_VERSION;
+b[L.sSaveVersion] = K.SAVE_VERSION >> 8; b[L.sSaveVersion + 1] = K.SAVE_VERSION & 255; // big endian
 // game options the editor reads from the save: natures on, modern EVs (same as the emulator harness)
 b[L.sOptions + (L.wInitialOptions - L.wOptions)] = 1;
 b[L.sOptions + (L.wInitialOptions2 - L.wOptions)] = 2;

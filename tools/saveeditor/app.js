@@ -3,9 +3,9 @@
 (function () {
   'use strict';
 
-  var D, E, K, L;
+  var D, E, K, L, M;
   var S = {
-    sav: null, name: '', demo: false, size: 0, status: null, opts: null, trainer: null,
+    sav: null, name: '', demo: false, size: 0, status: null, opts: null, trainer: null, conv: null, orig: null,
     party: [], boxes: [], bag: null, money: 0,
     tab: 'party', box: 0, sel: null, clip: null, bagTab: 'items', dirty: false, bagDirty: false, partyLen: 0
   };
@@ -88,18 +88,31 @@
   }
 
   // ------------------------------------------------------------------ loading
-  function loadSave(bytes, name, demo) {
-    var sav;
+  /** Save version 10 cannot Continue on a version 11 ROM; convert it on load (the original bytes are kept in S.orig). */
+  function maybeConvert(bytes, noConvert) {
+    var det = M.detect(bytes), out = { bytes: bytes, conv: null, orig: null };
+    if (noConvert || det.kind === 'current' || det.kind === 'invalid') return out;
+    if (det.kind === 'convertible') {
+      var r;
+      try { r = M.convert10to11(bytes); } catch (e) { r = { ok: false, error: 'Kesalahan internal: ' + e.message, log: [] }; }
+      if (r.ok) { out.bytes = r.bytes; out.orig = bytes; out.conv = { ok: true, from: det.version, log: r.log, stats: r.stats }; }
+      else out.conv = { ok: false, from: det.version, error: r.error, log: r.log };
+    } else if (det.kind === 'older') out.conv = { ok: false, older: true, from: det.version };
+    return out;
+  }
+  function loadSave(rawBytes, name, demo, noConvert) {
+    var sav, prep = maybeConvert(rawBytes, noConvert), bytes = prep.bytes;
     try { sav = new E.Save(bytes); } catch (e) { toast(e.message); return false; }
     var st = sav.status();
     if (!st.checkValues) { toast('Ini bukan save Polished Crystal (penanda save tidak cocok).'); return false; }
+    S.conv = prep.conv; S.orig = prep.orig; S.rawName = name;
     S.sav = sav; S.name = name; S.demo = !!demo; S.size = bytes.length; S.status = st;
     S.opts = sav.options(); S.trainer = sav.trainer(); S.party = sav.getParty();
     S.boxes = sav.getBoxes().map(function (bx) {
       return { name: bx.name, theme: bx.theme, slots: bx.slots, orig: bx.slots.map(Boolean), origName: bx.name.slice() };
     });
     S.bag = sav.getBag(); S.money = sav.money();
-    S.sel = null; S.clip = null; S.dirty = false; S.bagDirty = false; S.partyLen = S.party.length; S.box = 0;
+    S.sel = null; S.clip = null; S.dirty = !!(S.conv && S.conv.ok); S.bagDirty = false; S.partyLen = S.party.length; S.box = 0;
     S.tab = 'party';
     renderAll();
     return true;
@@ -145,7 +158,8 @@
   function outName() {
     var base = (S.name || 'polished-crystal.sav').replace(/\.(zip)$/i, '');
     if (S.demo) return 'contoh-polished-crystal.sav';
-    return /\.(sav|srm|ram)$/i.test(base) ? base.replace(/(\.[a-z]+)$/i, '-edit$1') : base + '-edit.sav';
+    var suffix = S.conv && S.conv.ok ? '-v11' : '-edit';
+    return /\.(sav|srm|ram)$/i.test(base) ? base.replace(/(\.[a-z]+)$/i, suffix + '$1') : base + suffix + '.sav';
   }
   function anchorDownload(bytes, filename) {
     var url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
@@ -242,6 +256,22 @@
     var st = S.status;
     if (S.demo) wrap.appendChild(h('div', { class: 'banner info' },
       h('b', { text: 'Ini save contoh. ' }), 'Tekan “Buka save (.sav)” untuk memuat save Anda sendiri. Semua pengeditan terjadi di perangkat ini; file tidak dikirim ke mana pun.'));
+    var c = S.conv;
+    if (c && c.ok) wrap.appendChild(h('div', { class: 'banner good', id: 'conv-banner' },
+      h('b', { text: 'Save v' + c.from + ' sudah dikonversi otomatis ke v' + st.version + '. ' }),
+      'Game Anda berversi ' + st.expectedVersion + ', jadi save v' + c.from + ' tidak bisa Continue sebelum dikonversi. Konversi berjalan di perangkat ini memakai logika Polished Save Patcher resmi. File asli Anda tidak diubah; hasilnya baru tersimpan saat Anda menekan “Unduh save”. ',
+      h('b', { text: 'Setelah Continue, keluar dari Pokémon Center lantai 2 dulu sebelum berinteraksi dengan apa pun.' }),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn sm', type: 'button', id: 'conv-details', onclick: function () { S.tab = 'info'; S.sel = null; renderAll(); window.scrollTo(0, 0); } }, 'Rincian konversi'),
+        h('button', { class: 'btn sm ghost', type: 'button', id: 'conv-undo', onclick: function () { loadSave(S.orig, S.rawName, false, true); toast('Memakai save asli tanpa konversi.'); } }, 'Pakai save asli (tanpa konversi)'))));
+    else if (c && c.older) wrap.appendChild(h('div', { class: 'banner bad', id: 'conv-banner' },
+      h('b', { text: 'Save ini versi ' + c.from + '. ' }),
+      'Konverter di editor ini hanya untuk v10 ke v11. Naikkan dulu ke v10 dengan Polished Save Patcher resmi (',
+      h('a', { href: 'https://fellowship-of-the-roms.github.io/polished-save-patcher/', target: '_blank', rel: 'noopener noreferrer', text: 'fellowship-of-the-roms.github.io/polished-save-patcher' }),
+      ', pilih target versi 10), lalu buka hasilnya di sini.'));
+    else if (c && !c.ok) wrap.appendChild(h('div', { class: 'banner bad', id: 'conv-banner' },
+      h('b', { text: 'Save v10 ini belum bisa dikonversi. ' }), c.error + ' ',
+      'Selama masih v10, game versi ' + st.expectedVersion + ' tidak bisa Continue dengan save ini.'));
     if (!st.mainOk || !st.backupOk) wrap.appendChild(h('div', { class: 'banner warn' },
       'Checksum save ini tidak cocok (' + (!st.mainOk ? 'salinan utama' : '') + (!st.mainOk && !st.backupOk ? ' dan ' : '') + (!st.backupOk ? 'salinan cadangan' : '') + '). Save mungkin rusak atau sudah diedit tool lain. Checksum dihitung ulang saat Anda mengunduh.'));
     if (st.version !== st.expectedVersion) wrap.appendChild(h('div', { class: 'banner warn' },
@@ -851,7 +881,7 @@
         h('dt', { text: 'Ukuran' }), h('dd', { text: S.size + ' byte' }),
         h('dt', { text: 'Trainer' }), h('dd', { text: (E.bytesToStr(S.trainer.name) || '—') + ' · ID ' + ((S.trainer.id[0] << 8) | S.trainer.id[1]) }),
         h('dt', { text: 'Uang' }), h('dd', { text: '¥' + S.money.toLocaleString('id-ID') }),
-        h('dt', { text: 'Versi save' }), h('dd', { text: st.version + (st.version === st.expectedVersion ? ' (cocok)' : ' (diharapkan ' + st.expectedVersion + ')') }),
+        h('dt', { text: 'Versi save' }), h('dd', { text: st.version + (st.version === st.expectedVersion ? ' (cocok)' : ' (diharapkan ' + st.expectedVersion + ')') + (S.conv && S.conv.ok ? ', dikonversi dari ' + S.conv.from : '') }),
         h('dt', { text: 'Checksum utama' }), h('dd', null, h('span', { class: 'chip ' + (st.mainOk ? 'good' : 'bad'), text: st.mainOk ? 'OK' : 'Tidak cocok' })),
         h('dt', { text: 'Checksum cadangan' }), h('dd', null, h('span', { class: 'chip ' + (st.backupOk ? 'good' : 'bad'), text: st.backupOk ? 'OK' : 'Tidak cocok' })),
         h('dt', { text: 'Opsi: nature' }), h('dd', { text: o.natures ? 'Aktif' : 'Mati' }),
@@ -873,18 +903,40 @@
         } }, 'Buat base64'), b64));
     var p3 = h('div', { class: 'panel' }, h('header', null, h('h3', { text: 'Batasan' })),
       h('ul', { style: 'margin:0; padding-left:20px; display:grid; gap:6px' },
+        h('li', { text: 'Konverter otomatis hanya untuk save v10 yang disimpan di lantai 2 Pokémon Center (dekat tangga), memakai tata letak game 3.3.0 (versi save 11). Backup save asli dulu.' }),
         h('li', { text: 'Pokédex tidak ikut diperbarui saat Anda menambah atau mengganti spesies.' }),
         h('li', { text: 'Surat yang dibawa Pokémon dan data event/cerita tidak diedit.' }),
         h('li', { text: '“PID” di Polished Crystal adalah 2 byte kepribadian (shiny, ability, nature, gender, egg, form), bukan PID 32 bit seperti generasi 3.' }),
         h('li', { text: 'Move di luar daftar legal tetap bisa disimpan; ditandai peringatan saja.' }),
         h('li', { text: 'Nickname dan nama OT dibatasi ke karakter yang aman disimpan di PC (huruf, angka, tanda baca umum).' })));
-    wrap.appendChild(p1); wrap.appendChild(p2); wrap.appendChild(p3);
+    wrap.appendChild(p1);
+    if (S.conv && S.conv.ok) wrap.appendChild(renderConversion());
+    wrap.appendChild(p2); wrap.appendChild(p3);
     return wrap;
+  }
+  var COUNTER_LABEL = {
+    arbok: 'Bentuk Arbok trainer digeser (form 3–5 menjadi 4–6)', boxRecords: 'Rekaman PC yang ditulis ulang (checksum dihitung ulang)',
+    defaultNames: 'Nama bawaan lama diperluas (Silver, Prism, Nothing)', stars: 'Karakter bintang v7 diganti', mapIds: 'Referensi map diterjemahkan',
+    facilitySets: 'Indeks set Battle Facility digeser', fallbackCenter: 'Tangga dialihkan ke Pokémon Center cadangan', relocatedReturn: 'Tujuan tangga baru diumumkan saat Continue'
+  };
+  function renderConversion() {
+    var c = S.conv, items = [];
+    c.log.forEach(function (l) { items.push(h('li', { class: l.level === 'warn' ? 'w' : null, text: l.text })); });
+    var cnt = (c.stats && c.stats.counters) || {}, keys = Object.keys(COUNTER_LABEL).filter(function (k) { return k === 'arbok' ? (c.stats && c.stats.arbok) : cnt[k]; });
+    var rows = keys.map(function (k) { return [h('dt', { text: COUNTER_LABEL[k] }), h('dd', { text: String(k === 'arbok' ? c.stats.arbok : cnt[k]) })]; });
+    return h('div', { class: 'panel', id: 'conv-panel' }, h('header', null, h('h3', { text: 'Konversi v' + c.from + ' → v' + S.status.version })),
+      h('ul', { class: 'convlog' }, items),
+      rows.length ? h('dl', { class: 'kv', style: 'margin-top:12px' }, rows) : null,
+      h('p', { class: 'small muted', style: 'margin-bottom:0' },
+        'Yang diubah: indeks Pokédex dan titik Fly, bentuk Arbok, ID map, flag event, scene cerita, set Battle Facility, cuaca/palet, dan opsi. Semua pengaturan awal, tim, tas, dan kemajuan cerita dipertahankan. Dasar logika: ',
+        h('a', { href: 'https://github.com/fellowship-of-the-roms/polished-save-patcher', target: '_blank', rel: 'noopener noreferrer', text: 'polished-save-patcher' }),
+        ' (lisensi MIT).'));
   }
 
   // ------------------------------------------------------------------ boot
-  function boot(data) {
+  function boot(data, migrateData) {
     D = data; E = window.PCSaveEditor.create(D); K = D.consts; L = D.layout;
+    M = window.PCSaveMigrate.create(migrateData);
     $('#file').addEventListener('change', function (e) { var f = e.target.files && e.target.files[0]; if (f) readFile(f); e.target.value = ''; });
     $('#btn-export').addEventListener('click', doExport);
     document.addEventListener('dragover', function (e) { e.preventDefault(); });
@@ -896,11 +948,11 @@
     }
     window.__pc = { S: S, E: E, D: D };   // handy for debugging in the console
   }
-  var inline = document.getElementById('pc-data');
-  if (inline && inline.textContent.trim().length > 2) {
-    boot(JSON.parse(inline.textContent));
+  var inline = document.getElementById('pc-data'), inlineMigrate = document.getElementById('pc-migrate');
+  if (inline && inline.textContent.trim().length > 2 && inlineMigrate && inlineMigrate.textContent.trim().length > 2) {
+    boot(JSON.parse(inline.textContent), JSON.parse(inlineMigrate.textContent));
   } else {
-    fetch('data.json').then(function (r) { return r.json(); }).then(boot).catch(function (e) {
+    Promise.all([fetch('data.json').then(function (r) { return r.json(); }), fetch('migrate_data.json').then(function (r) { return r.json(); })]).then(function (d) { boot(d[0], d[1]); }).catch(function (e) {
       document.getElementById('main').textContent = 'Data game tidak bisa dimuat: ' + e.message;
     });
   }

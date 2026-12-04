@@ -17,6 +17,7 @@ di browser; file save tidak dikirim ke mana pun. Backup save asli dulu.
 | Move | 4 slot, PP Up, dan picker dengan tab **Bisa dipelajari / Level-up / TM-HM / Tutor / Egg / Pre-evo / Semua move**, pencarian, tipe, kategori, power, akurasi, PP, dan badge sumbernya (mis. `Lv 48`, `TM35`, `Tutor`, `Egg move`, `Pre-evo: Cyndaquil Lv 40`). Move di luar daftar legal ditandai. |
 | Pokérus | Tidak ada, terinfeksi (strain 1–4 dan sisa hari), atau sembuh. |
 | Tas | Items, Medicine, Balls, Berries, PC Items (jumlah dan kapasitas), TM/HM, Key Items, uang. |
+| Konverter v10 → v11 | Save versi 10 dikonversi otomatis saat dibuka, supaya game versi 11 (layar "Game version: 00011 / Save version: 00010") bisa Continue. Lihat bagian di bawah. |
 | Simpan | Checksum utama dan cadangan dihitung ulang. Bagian yang tidak Anda ubah tetap sama persis dengan file asli, byte per byte. |
 
 ## Cara pakai singkat
@@ -28,6 +29,35 @@ di browser; file save tidak dikirim ke mana pun. Backup save asli dulu.
 5. Muat di emulator lewat Continue.
 
 Saat diunduh, Pokémon yang Anda ubah dipulihkan ke HP dan PP penuh. Party, tas, dan Pokémon di PC yang tidak Anda sentuh tidak ditulis ulang.
+
+## Konverter save v10 → v11
+
+Game versi 3.3.0 (master, versi save 11) menolak save versi 10 dengan layar *"Your save file does not match the
+game version of this ROM"* dan berhenti di sana. Editor ini mengonversinya sendiri begitu file dibuka:
+
+1. "Buka save (.sav)" dengan save v10 Anda. Banner hijau muncul dan hasil konversi sudah ada di editor.
+2. Edit kalau perlu, lalu "Unduh save". Nama file hasil berakhiran `-v11.sav`; file asli tidak diubah.
+3. Muat di emulator lewat Continue. **Setelah Continue, keluar dari Pokémon Center lantai 2 dulu sebelum
+   berinteraksi dengan apa pun.** Game menampilkan pemberitahuan save sudah di-patch.
+
+Syarat save: versi 10 (rilis 3.2.x), disimpan di **lantai 2 Pokémon Center dekat tangga**, checksum utama dan
+cadangan valid. Kalau syarat tidak terpenuhi, banner merah menjelaskan alasannya dan tidak ada yang diubah. Save
+versi 9 atau lebih lama harus dinaikkan dulu ke v10 dengan [Polished Save Patcher](https://fellowship-of-the-roms.github.io/polished-save-patcher/).
+Baris `node tools/saveeditor/migrate_cli.js lama.sav baru.sav` melakukan hal yang sama dari terminal.
+
+`migrate.js` adalah port baris per baris dari langkah v10 → v11 di
+[polished-save-patcher](https://github.com/fellowship-of-the-roms/polished-save-patcher) (MIT, © 2026 vulcandth; teks lisensinya ada di `LICENSE-polished-save-patcher`),
+termasuk catatan audit [`docs/v3.3.0-save-audit.md`](https://github.com/fellowship-of-the-roms/polished-save-patcher/blob/main/docs/v3.3.0-save-audit.md).
+Yang diubah: indeks Pokédex dan titik Fly (Orange Arbok dan gerbang Liga disisipkan), bentuk Arbok trainer
+(form 3–5 menjadi 4–6) di party, Day Care, roamer, grotto, PC, dan Hall of Fame, ID map dan warp tangga Pokémon
+Center, flag event (yang dicadangkan dikosongkan, progres Eusine disimpulkan), scene cerita, indeks Battle Facility,
+cuaca/palet, opsi, dan permintaan bangun-ulang map saat Continue. Tim, tas, uang, dan kemajuan cerita dipertahankan.
+
+**Bagaimana ini diuji.** Hasilnya dibandingkan byte per byte dengan CLI C++ resmi pada ribuan save v10 acak
+(`verify_migrate_vs_cli.py`), dan dijalankan di ROM master lewat emulator (`verify_continue_in_emulator.py`):
+save v10 mentah berhenti di layar versi, hasil konversi memuat Pokémon Center 2F.
+Kode tabel (label RAM, tabel map, warp) dibuat dengan `gen_migrate_data.py` dari repositori patcher dan dicocokkan
+dengan build ROM: 23.378 label WRAM/SRAM sama persis dengan `version11.sym` milik patcher.
 
 ## Membangun ulang
 
@@ -41,14 +71,22 @@ python3 tools/saveeditor/build.py                      # -> tools/saveeditor/sav
 python3 tools/saveeditor/build.py --artifact DIR       # fragmen halaman + data.json untuk di-host (data diambil lewat fetch)
 ```
 
-`data.json` dan `saveeditor.html` ikut di-commit supaya editor bisa dipakai tanpa build. Jalankan ulang
-ketiga langkah di atas setiap kali data game atau tata letak save berubah (mis. versi baru).
+`data.json`, `migrate_data.json` dan `saveeditor.html` ikut di-commit supaya editor bisa dipakai tanpa build.
+Jalankan ulang langkah di atas setiap kali data game atau tata letak save berubah (mis. versi baru). Tabel
+konverter dibuat dari repositori patcher dan diperiksa terhadap `.sym` build Anda; berhenti dengan galat kalau
+tata letak berbeda:
+
+```sh
+git clone --depth 1 https://github.com/fellowship-of-the-roms/polished-save-patcher /path/to/patcher
+python3 tools/saveeditor/gen_migrate_data.py /path/to/patcher --game-sym polishedcrystal-<versi>.sym   # -> migrate_data.json
+```
 
 ## Pengujian
 
 ```sh
 node tools/saveeditor/test_core.js        # 20 unit test: format struct, checksum, PID, legalitas move, bag, boxes, zip
-node tools/saveeditor/test_ui.js          # UI di Chromium headless (butuh `playwright`): edit, unduh, baca ulang
+node tools/saveeditor/test_migrate.js     # 17 unit test konverter v10 → v11: Arbok, event, Pokédex, map, opsi, penolakan
+node tools/saveeditor/test_ui.js          # UI di Chromium headless (butuh `playwright`): edit, unduh, baca ulang, konversi otomatis
 
 pip install pyboy
 python3 tools/saveeditor/verify_in_emulator.py        # 80 entri box buatan core.js dibaca DecodeTempMon milik game
@@ -59,9 +97,21 @@ python3 tools/saveeditor/verify_save_in_emulator.py --save file.sav   # cek chec
 Dua skrip terakhir menjalankan ROM hasil build di emulator PyBoy tanpa layar dan memanggil rutin game
 sendiri, jadi yang dibandingkan adalah hasil kode game, bukan tafsiran kami.
 
+Untuk konverter ada dua pemeriksaan tambahan:
+
+```sh
+# 1. bandingkan dengan CLI resmi, byte per byte, pada save v10 acak (butuh checkout patcher dengan CLI-nya: make CLI_VERSION=1)
+python3 tools/saveeditor/verify_migrate_vs_cli.py --patcher /path/to/patcher --n 1500 --seed 1
+
+# 2. tekan Continue di ROM sungguhan dengan save lama dan hasil konversinya (pip install pyboy pillow)
+python3 tools/saveeditor/verify_continue_in_emulator.py --rom polishedcrystal-3.2.3.gbc \
+    --save lama-v10.sav --save baru-v11.sav [--shots DIR] [--clear-initial-options]
+```
+
 ## Format yang ditulis
 
 - Save SRAM 32 KB (MBC3). Salinan utama dan cadangan (`sBackup*`) selalu ditulis bersamaan; game memuat cadangan ke salinan aktif.
+- Versi save di `sSaveVersion` disimpan **big endian** (byte tinggi dulu): v10 = `00 0A`, v11 = `00 0B`.
 - Checksum: jumlah byte 16 bit di `sChecksum` / `sBackupChecksum`.
 - Party: struct 48 byte, OT 8 byte + 3 byte tambahan (byte pertama = hyper training), nickname 11 byte.
 - PC: pokedb 49 byte per Pokémon (nama 7 bit, checksum di bit atas), dua bank, tiga seksi; tiap box menyimpan penunjuk entri dan bit bank.
@@ -74,4 +124,10 @@ sendiri, jadi yang dibandingkan adalah hasil kode game, bukan tafsiran kami.
 - Surat yang dibawa Pokémon, flag event, dan data cerita tidak diedit.
 - Move ilegal tetap bisa disimpan (hanya ditandai).
 - Nickname dan nama OT dibatasi ke karakter yang selamat dari penyimpanan 7 bit di PC.
-- Diuji pada save sintetis dan lewat kode game di emulator, belum pada save yang dimainkan manusia. Backup dulu.
+- Konverter hanya v10 → v11 untuk save di lantai 2 Pokémon Center. Build pengembangan yang mengubah tata letak
+  save tapi masih menulis versi 10 tidak bisa dibedakan dari rilis 3.2.x; pakai save yang terakhir ditulis game rilis.
+  Tabel map dan warp dihitung patcher untuk revisi `63c0913`. Perubahan sesudahnya di master (14 commit, sampai 04a2897)
+  hanya menambah satu flag event (Silver Leaf di Goldenrod, bit 2296, sudah dikosongkan konverter) serta mengubah
+  gambar, palet, koordinat/objek map, dan level satu trainer; tidak ada yang menggeser warp, ID map, atau tata letak save.
+- Diuji pada save sintetis, dua save v10 uji dari repositori patcher, dan lewat kode game di emulator, belum pada
+  save yang dimainkan banyak orang. Backup dulu.

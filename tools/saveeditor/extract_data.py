@@ -394,6 +394,7 @@ def main():
         "sSaveVersion": sram("sSaveVersion"),
         "sOptions": sram("sOptions"),
         "sCheckValue1": sram("sCheckValue1"), "sCheckValue2": sram("sCheckValue2"),
+        "sBackupCheckValue1": sram("sBackupCheckValue1"), "sBackupCheckValue2": sram("sBackupCheckValue2"),
         "sGameData": sram("sGameData"), "sGameDataEnd": sram("sGameDataEnd"),
         "sPlayerData": sram("sPlayerData"), "sPokemonData": sram("sPokemonData"),
         "sChecksum": sram("sChecksum"),
@@ -425,7 +426,7 @@ def main():
         "NUM_KEY_ITEMS", "NUM_TMS", "NUM_HMS", "NUM_TM_HM_TUTOR", "NUM_UNIQUE_POKEMON",
         "PARTYMON_STRUCT_LENGTH", "SAVEMON_STRUCT_LENGTH", "PLAYER_NAME_LENGTH", "MON_NAME_LENGTH",
         "BOX_NAME_LENGTH", "NUM_ABILITIES", "STAT_MIN_HP", "STAT_MIN_NORMAL", "EGG", "MODERN_EV_LIMIT",
-        "MODERN_MAX_EV", "HYPER_LEVEL_REQ", "SAVE_CHECK_VALUE_1", "SAVE_CHECK_VALUE_2",
+        "MODERN_MAX_EV", "HYPER_LEVEL_REQ", "SAVE_CHECK_VALUE_1", "SAVE_CHECK_VALUE_1_OLD", "SAVE_CHECK_VALUE_2",
         "SAVE_VERSION", "BASE_HAPPINESS", "MAX_RETURN_HAPPINESS", "MAX_MONEY",
         "PP_UP_MASK", "PP_MASK", "POKERUS_CURED")}
 
